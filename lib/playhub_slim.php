@@ -767,9 +767,17 @@ function lorcana_slim_event_payload(array $payload) {
             $payload['roundsMatches'] = $slimRounds;
 
             // Avoid duplicating the active-round match list under pairings.
-            // Client reads pairings via getActivePairingsList() → roundsMatches[activeRound].
-            if ($activeRound > 0 && isset($slimRounds[$activeRound])) {
-                $activeMatches = $slimRounds[$activeRound]['matches'];
+            // Client reads pairings via getActivePairingsList() → roundsMatches[sourceRound].
+            // Melee top-cut: activeRound stays Swiss-clamped while sourceRound may be QF/SF/F.
+            $pairingsSource = (int)($payload['pairings']['sourceRound'] ?? 0);
+            $useRound = 0;
+            if ($pairingsSource > 0 && isset($slimRounds[$pairingsSource])) {
+                $useRound = $pairingsSource;
+            } elseif ($activeRound > 0 && isset($slimRounds[$activeRound])) {
+                $useRound = $activeRound;
+            }
+            if ($useRound > 0) {
+                $activeMatches = $slimRounds[$useRound]['matches'];
                 $count = 0;
                 if (is_array($activeMatches)) {
                     if (isset($activeMatches['results']) && is_array($activeMatches['results'])) {
@@ -779,7 +787,7 @@ function lorcana_slim_event_payload(array $payload) {
                     }
                 }
                 $payload['pairings'] = [
-                    'sourceRound' => $activeRound,
+                    'sourceRound' => $useRound,
                     'count' => $count,
                     'results' => [],
                 ];

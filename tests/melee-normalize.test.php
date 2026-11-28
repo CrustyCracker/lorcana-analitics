@@ -61,6 +61,48 @@ assert_true((int)$ptr['standingsRound'] === 1, 'standingsRound = last completed 
 assert_true((int)$ptr['activeRound'] === 2, 'activeRound = highest started pairings (not Cap 4)');
 assert_true((int)$ptr['totalRounds'] === 4, 'totalRounds = Cap');
 assert_true((int)$ptr['pairingsRoundId'] === 2, 'pairings id = round 2');
+assert_true(($ptr['phase'] ?? '') === 'swiss', 'phase swiss during Swiss');
+
+// Playoff buttons under Cap must NOT inflate Swiss totalRounds (Can I Tie false "2 remisy").
+$playoffHtml = ''
+    . '<div>Rounds Cap: 9</div>'
+    . '<div id="pairings-round-selector-container">'
+    . '<button class="btn btn-gray round-selector" data-id="1" data-name="Round 1" data-is-started="True">'
+    . '<button class="btn btn-gray round-selector" data-id="2" data-name="Round 2" data-is-started="True">'
+    . '<button class="btn btn-gray round-selector" data-id="3" data-name="Round 3" data-is-started="True">'
+    . '<button class="btn btn-gray round-selector" data-id="4" data-name="Round 4" data-is-started="True">'
+    . '<button class="btn btn-gray round-selector" data-id="5" data-name="Round 5" data-is-started="True">'
+    . '<button class="btn btn-gray round-selector" data-id="6" data-name="Round 6" data-is-started="False">'
+    . '<button class="btn btn-gray round-selector" data-id="7" data-name="Quarterfinals" data-is-started="False">'
+    . '<button class="btn btn-gray round-selector" data-id="8" data-name="Semifinals" data-is-started="False">'
+    . '<button class="btn btn-gray round-selector" data-id="9" data-name="Finals" data-is-started="False">'
+    . '</div>'
+    . '<div id="standings-round-selector-container">'
+    . '<button class="btn btn-gray round-selector" data-id="1" data-name="Round 1" data-is-completed="True">'
+    . '<button class="btn btn-gray round-selector" data-id="2" data-name="Round 2" data-is-completed="True">'
+    . '<button class="btn btn-gray round-selector" data-id="3" data-name="Round 3" data-is-completed="True">'
+    . '<button class="btn btn-gray round-selector" data-id="4" data-name="Round 4" data-is-completed="True">'
+    . '<button class="btn btn-gray round-selector" data-id="5" data-name="Round 5" data-is-completed="False">'
+    . '<button class="btn btn-gray round-selector" data-id="6" data-name="Round 6" data-is-completed="False">'
+    . '<button class="btn btn-gray round-selector" data-id="7" data-name="Quarterfinals" data-is-completed="False">'
+    . '</div>';
+$pairP = melee_parse_round_buttons($playoffHtml, 'pairings-round-selector-container');
+$standP = melee_parse_round_buttons($playoffHtml, 'standings-round-selector-container');
+assert_true(count(array_filter($pairP, static function ($r) { return !empty($r['swiss']); })) === 6, 'six Swiss rounds parsed');
+assert_true(count(array_filter($pairP, static function ($r) { return empty($r['swiss']); })) === 3, 'three playoff rounds parsed');
+$ptrP = melee_resolve_round_pointers($pairP, $standP, 9);
+assert_true((int)$ptrP['totalRounds'] === 6, 'totalRounds = Swiss 6 not Cap 9');
+assert_true((int)$ptrP['activeRound'] === 5, 'activeRound = Swiss R5 (end of Swiss before R6)');
+assert_true((int)$ptrP['standingsRound'] === 4, 'standingsRound last completed Swiss');
+assert_true(($ptrP['phase'] ?? '') === 'swiss', 'still swiss phase before QF');
+
+// Once QF started: clamp activeRound to Swiss total for Can I Tie.
+$pairP[6]['started'] = true; // Quarterfinals
+$ptrQ = melee_resolve_round_pointers($pairP, $standP, 9);
+assert_true((int)$ptrQ['totalRounds'] === 6, 'topcut totalRounds still Swiss 6');
+assert_true((int)$ptrQ['activeRound'] === 6, 'topcut activeRound clamped to Swiss 6');
+assert_true(($ptrQ['phase'] ?? '') === 'topcut', 'phase topcut when QF started');
+assert_true((int)$ptrQ['pairingsRoundId'] === 7, 'live pairings id = Quarterfinals');
 
 $standing = melee_normalize_standing_row([
     'Team' => [

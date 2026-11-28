@@ -227,32 +227,79 @@ function melee_parse_round_buttons($html, $containerId) {
         if ($id <= 0) {
             continue;
         }
+        $swiss = melee_round_name_is_swiss($name);
         $number = 0;
         if (preg_match('/Round\s+(\d+)/i', $name, $m)) {
             $number = (int)$m[1];
-        } else {
-            $number = count($byId) + 1;
         }
+        // Playoff buttons (QF/SF/F) keep number 0 here; assigned after Swiss sort.
         if (isset($byId[$id])) {
             $byId[$id]['started'] = $byId[$id]['started'] || $started || $completed || $current;
             $byId[$id]['completed'] = $byId[$id]['completed'] || $completed;
             $byId[$id]['current'] = $byId[$id]['current'] || $current;
+            $byId[$id]['swiss'] = $byId[$id]['swiss'] || $swiss;
             continue;
         }
         $byId[$id] = [
             'id' => $id,
             'number' => $number,
-            'name' => $name !== '' ? $name : ('Round ' . $number),
+            'name' => $name !== '' ? $name : ('Round ' . max(1, $number)),
             'started' => $started || $completed || $current,
             'completed' => $completed,
             'current' => $current,
+            'swiss' => $swiss,
         ];
     }
     $rounds = array_values($byId);
-    usort($rounds, static function ($a, $b) {
+    $swissRounds = [];
+    $playoffRounds = [];
+    foreach ($rounds as $r) {
+        if (!empty($r['swiss']) && (int)$r['number'] > 0) {
+            $swissRounds[] = $r;
+        } else {
+            $playoffRounds[] = $r;
+        }
+    }
+    usort($swissRounds, static function ($a, $b) {
         return $a['number'] <=> $b['number'];
     });
-    return $rounds;
+    // Stable playoff order as on the page; numbers continue after last Swiss (display/fetch only).
+    $nextPlayoffNum = 0;
+    foreach ($swissRounds as $r) {
+        $nextPlayoffNum = max($nextPlayoffNum, (int)$r['number']);
+    }
+    foreach ($playoffRounds as &$pr) {
+        $nextPlayoffNum++;
+        $pr['number'] = $nextPlayoffNum;
+        $pr['swiss'] = false;
+    }
+    unset($pr);
+    return array_merge($swissRounds, $playoffRounds);
+}
+
+/**
+ * Swiss pairings/standings use "Round N". Top-cut brackets are Quarter/Semi/Finals etc.
+ */
+function melee_round_name_is_swiss($name) {
+    $name = trim((string)$name);
+    if ($name === '') {
+        return true;
+    }
+    if (preg_match('/^Round\s+\d+\b/i', $name)) {
+        return true;
+    }
+    if (preg_match('/^(Quarter|Semi|Final|Top\s*\d+|Playoff|Bracket)/i', $name)) {
+        return false;
+    }
+    // Unknown label: treat as non-Swiss so Cap/playoffs cannot inflate Swiss length.
+    return false;
+}
+
+function melee_round_row_is_swiss(array $r) {
+    if (array_key_exists('swiss', $r)) {
+        return !empty($r['swiss']);
+    }
+    return melee_round_name_is_swiss($r['name'] ?? '');
 }
 
 function melee_parse_event_name($html) {
@@ -626,16 +673,42 @@ function melee_fetch_round_matches($roundId, $referer) {
 
 /**
  * Pick standingsRound / activeRound from Melee round-selector buttons.
- * Melee pre-creates Round 1..Cap; only data-is-started pairings are live.
+ * Melee pre-creates Round 1..Cap and often appends Quarter/Semi/Finals under the same Cap.
+ * Can I Tie / bubble math must use Swiss-only length — never playoff buttons.
  *
- * @param list<array{id:int,number:int,started:bool,completed:bool,current?:bool}> $pairRounds
- * @param list<array{id:int,number:int,started:bool,completed:bool,current?:bool}> $standRounds
- * @return array{standingsRound:int,standingsRoundId:?int,activeRound:int,pairingsRoundId:?int,totalRounds:int}
+ * @param list<array{id:int,number:int,started:bool,completed:bool,current?:bool,swiss?:bool,name?:string}> $pairRounds
+ * @param list<array{id:int,number:int,started:bool,completed:bool,current?:bool,swiss?:bool,name?:string}> $standRounds
+ * @return array{standingsRound:int,standingsRoundId:?int,activeRound:int,pairingsRoundId:?int,totalRounds:int,phase:string,swissRounds:int}
  */
 function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $roundsCap = 0) {
+    $swissPair = [];
+    $swissStand = [];
+    $playoffStarted = false;
+    foreach ($pairRounds as $r) {
+        if (melee_round_row_is_swiss($r)) {
+            $swissPair[] = $r;
+        } elseif (!empty($r['started']) || !empty($r['completed']) || !empty($r['current'])) {
+            $playoffStarted = true;
+        }
+    }
+    foreach ($standRounds as $r) {
+        if (melee_round_row_is_swiss($r)) {
+            $swissStand[] = $r;
+        } elseif (!empty($r['completed']) || !empty($r['started']) || !empty($r['current'])) {
+            $playoffStarted = true;
+        }
+    }
+    // Fallback: legacy callers without swiss flags → treat all as Swiss.
+    if (!$swissPair && $pairRounds) {
+        $swissPair = $pairRounds;
+    }
+    if (!$swissStand && $standRounds) {
+        $swissStand = $standRounds;
+    }
+
     $standingsRoundNumber = 0;
     $standingsRoundId = null;
-    foreach ($standRounds as $r) {
+    foreach ($swissStand as $r) {
         if (!empty($r['completed']) && (int)$r['number'] >= $standingsRoundNumber) {
             $standingsRoundNumber = (int)$r['number'];
             $standingsRoundId = (int)$r['id'];
@@ -643,27 +716,27 @@ function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $ro
     }
 
     $activeRoundNumber = 0;
-    $pairingsRoundId = null;
-    foreach ($pairRounds as $r) {
+    $swissPairingsRoundId = null;
+    foreach ($swissPair as $r) {
         if (!empty($r['current'])) {
             $activeRoundNumber = (int)$r['number'];
-            $pairingsRoundId = (int)$r['id'];
+            $swissPairingsRoundId = (int)$r['id'];
         }
     }
-    if ($pairingsRoundId === null) {
-        foreach ($pairRounds as $r) {
+    if ($swissPairingsRoundId === null) {
+        foreach ($swissPair as $r) {
             if (!empty($r['started']) && (int)$r['number'] >= $activeRoundNumber) {
                 $activeRoundNumber = (int)$r['number'];
-                $pairingsRoundId = (int)$r['id'];
+                $swissPairingsRoundId = (int)$r['id'];
             }
         }
     }
-    // Lag: standings completed N, next pairings button exists but started flag lags —
-    // advance at most one past last completed standings (never to Cap).
+    // Lag: standings completed N, next Swiss pairings button exists but started flag lags —
+    // advance at most one past last completed standings (never to Cap / playoffs).
     if ($standingsRoundNumber > 0) {
         $nextNum = $standingsRoundNumber + 1;
         $next = null;
-        foreach ($pairRounds as $r) {
+        foreach ($swissPair as $r) {
             if ((int)$r['number'] === $nextNum) {
                 $next = $r;
                 break;
@@ -671,33 +744,94 @@ function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $ro
         }
         if ($next && $activeRoundNumber < $nextNum) {
             $activeRoundNumber = $nextNum;
-            $pairingsRoundId = (int)$next['id'];
+            $swissPairingsRoundId = (int)$next['id'];
         }
     }
-    if ($pairingsRoundId === null && $pairRounds) {
-        $first = $pairRounds[0];
-        $pairingsRoundId = (int)$first['id'];
+    if ($swissPairingsRoundId === null && $swissPair) {
+        $first = $swissPair[0];
+        $swissPairingsRoundId = (int)$first['id'];
         $activeRoundNumber = (int)$first['number'];
     }
-    if ($standingsRoundId === null && $standingsRoundNumber <= 0 && $pairingsRoundId) {
+    if ($standingsRoundId === null && $standingsRoundNumber <= 0 && $swissPairingsRoundId) {
         $standingsRoundNumber = max(0, $activeRoundNumber - 1);
         if ($standingsRoundNumber <= 0) {
             $standingsRoundNumber = $activeRoundNumber;
-            $standingsRoundId = (int)$pairingsRoundId;
+            $standingsRoundId = (int)$swissPairingsRoundId;
         } else {
-            foreach ($standRounds as $r) {
+            foreach ($swissStand as $r) {
                 if ((int)$r['number'] === $standingsRoundNumber) {
                     $standingsRoundId = (int)$r['id'];
                     break;
                 }
             }
             if ($standingsRoundId === null) {
-                $standingsRoundId = (int)$pairingsRoundId;
+                $standingsRoundId = (int)$swissPairingsRoundId;
             }
         }
     }
 
-    $totalRounds = max(count($pairRounds), count($standRounds), (int)$roundsCap);
+    $swissCount = max(count($swissPair), count($swissStand));
+    $maxSwissNum = 0;
+    foreach (array_merge($swissPair, $swissStand) as $r) {
+        $maxSwissNum = max($maxSwissNum, (int)$r['number']);
+    }
+    $swissCount = max($swissCount, $maxSwissNum);
+    // Cap is Swiss-only when there are no playoff buttons; with QF/SF/F Cap often includes them.
+    $hasPlayoffButtons = false;
+    foreach (array_merge($pairRounds, $standRounds) as $r) {
+        if (!melee_round_row_is_swiss($r)) {
+            $hasPlayoffButtons = true;
+            break;
+        }
+    }
+    if ((int)$roundsCap > 0 && !$hasPlayoffButtons) {
+        $swissCount = max($swissCount, (int)$roundsCap);
+    }
+    $totalRounds = max(1, $swissCount);
+
+    // Live pairings may be a playoff round; Swiss activeRound stays clamped for Can I Tie.
+    $pairingsRoundId = $swissPairingsRoundId;
+    $playoffPairingsId = null;
+    $playoffPairingsNum = 0;
+    foreach ($pairRounds as $r) {
+        if (melee_round_row_is_swiss($r)) {
+            continue;
+        }
+        if (!empty($r['current']) || !empty($r['started'])) {
+            if ((int)$r['number'] >= $playoffPairingsNum) {
+                $playoffPairingsNum = (int)$r['number'];
+                $playoffPairingsId = (int)$r['id'];
+            }
+        }
+    }
+    if ($playoffPairingsId) {
+        $pairingsRoundId = $playoffPairingsId;
+        $playoffStarted = true;
+    }
+
+    $phase = $playoffStarted ? 'topcut' : 'swiss';
+    if ($phase === 'topcut') {
+        // Swiss complete for cut math — do not report QF as activeRound 7/9.
+        $activeRoundNumber = $totalRounds;
+        if ($standingsRoundNumber < $totalRounds) {
+            // Keep last completed Swiss standings for Top Cut line when Melee still exposes them.
+            foreach ($swissStand as $r) {
+                if (!empty($r['completed']) && (int)$r['number'] >= $standingsRoundNumber) {
+                    $standingsRoundNumber = (int)$r['number'];
+                    $standingsRoundId = (int)$r['id'];
+                }
+            }
+            if ($standingsRoundNumber < $totalRounds) {
+                $standingsRoundNumber = $totalRounds;
+                // Prefer last Swiss standings id if present.
+                foreach ($swissStand as $r) {
+                    if ((int)$r['number'] === $totalRounds) {
+                        $standingsRoundId = (int)$r['id'];
+                    }
+                }
+            }
+        }
+    }
 
     return [
         'standingsRound' => $standingsRoundNumber,
@@ -705,6 +839,8 @@ function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $ro
         'activeRound' => $activeRoundNumber,
         'pairingsRoundId' => $pairingsRoundId,
         'totalRounds' => $totalRounds,
+        'phase' => $phase,
+        'swissRounds' => $totalRounds,
     ];
 }
 
@@ -755,6 +891,7 @@ function melee_build_event_payload($tournamentId, $options = []) {
     $activeRoundNumber = (int)$pointers['activeRound'];
     $pairingsRoundId = $pointers['pairingsRoundId'];
     $totalRounds = (int)$pointers['totalRounds'];
+    $phase = (string)($pointers['phase'] ?? 'swiss');
 
     $roundsModeOpt = $options['roundsMode'] ?? null;
     if ($roundsModeOpt !== 'critical' && $roundsModeOpt !== 'all') {
@@ -773,14 +910,36 @@ function melee_build_event_payload($tournamentId, $options = []) {
         }
     }
     if ($pairingsRoundId && $activeRoundNumber > 0 && !isset($toFetch[$activeRoundNumber])) {
-        $toFetch[$activeRoundNumber] = $pairingsRoundId;
+        // Map live pairings id under its own round number (may be playoff > swiss total).
+        $pairNum = $activeRoundNumber;
+        foreach ($pairRounds as $r) {
+            if ((int)$r['id'] === (int)$pairingsRoundId) {
+                $pairNum = (int)$r['number'];
+                break;
+            }
+        }
+        $toFetch[$pairNum] = $pairingsRoundId;
     }
-    if ($roundsMode === 'critical' && $activeRoundNumber > 0 && isset($toFetch[$activeRoundNumber])) {
-        $crit = [$activeRoundNumber => $toFetch[$activeRoundNumber]];
+    if ($roundsMode === 'critical' && $toFetch) {
+        $crit = [];
+        // Always keep the live pairings round (Swiss or bracket).
+        if ($pairingsRoundId) {
+            foreach ($toFetch as $rNum => $rId) {
+                if ((int)$rId === (int)$pairingsRoundId) {
+                    $crit[(int)$rNum] = $rId;
+                    break;
+                }
+            }
+        }
+        if (!$crit && $activeRoundNumber > 0 && isset($toFetch[$activeRoundNumber])) {
+            $crit[$activeRoundNumber] = $toFetch[$activeRoundNumber];
+        }
         if ($standingsRoundNumber > 0 && isset($toFetch[$standingsRoundNumber])) {
             $crit[$standingsRoundNumber] = $toFetch[$standingsRoundNumber];
         }
-        $toFetch = $crit;
+        if ($crit) {
+            $toFetch = $crit;
+        }
     }
 
     $roundsMatches = [];
@@ -863,6 +1022,8 @@ function melee_build_event_payload($tournamentId, $options = []) {
         'standingsRound' => $standingsRoundNumber,
         'activeRound' => $activeRoundNumber,
         'totalRounds' => $totalRounds,
+        'swissRounds' => (int)($pointers['swissRounds'] ?? $totalRounds),
+        'phase' => $phase,
         'roundsFetchMode' => $roundsMode,
         'roundsFetched' => array_map('intval', array_keys($roundsMatches)),
         'hasTokenConfigured' => false,

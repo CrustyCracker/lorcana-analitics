@@ -1531,11 +1531,23 @@ function getEffectiveTotalRounds(data) {
     const activeRound = resolveActiveRound(data);
     const apiRounds = getApiTotalRounds(data);
     const override = getStoredRoundsOverride(data?.eventId);
-    if (override != null) return Math.max(override, activeRound);
+    const isMelee = (data?.dataSource === 'melee') || (data?.phase === 'topcut') || (data?.phase === 'swiss');
+    // Melee Cap often includes QF/SF/F; never let playoff activeRound inflate Swiss length.
+    const clampMeleeSwiss = (swissLen) => {
+        const n = Number(swissLen);
+        if (!Number.isFinite(n) || n < 1) return apiRounds;
+        if (!isMelee) return Math.max(n, activeRound);
+        return n;
+    };
+    if (override != null) return clampMeleeSwiss(override);
     const adminRounds = getAdminSwissRoundsDefault();
-    if (adminRounds != null) return Math.max(adminRounds, activeRound);
+    if (adminRounds != null) return clampMeleeSwiss(adminRounds);
     const formatRounds = getFormatSwissRoundsForActiveMode();
-    if (formatRounds != null) return Math.max(formatRounds, activeRound);
+    if (formatRounds != null) return clampMeleeSwiss(formatRounds);
+    if (isMelee && data?.swissRounds != null) {
+        const sr = Number(data.swissRounds);
+        if (Number.isFinite(sr) && sr >= 1) return sr;
+    }
     return apiRounds;
 }
 
