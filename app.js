@@ -2434,9 +2434,28 @@ async function openWorldsDeck(deckId, playerName) {
         const inkLine = inks.length
             ? `<p class="worlds-format-meta">${inks.map((i) => escapeHtml(i.name || i.key)).join(' · ')}${data.deck.format ? ' · ' + escapeHtml(String(data.deck.format)) : ''} · ${data.deck.cardCount || cards.length} kart</p>`
             : `<p class="worlds-format-meta">${data.deck.format ? escapeHtml(String(data.deck.format)) + ' · ' : ''}${data.deck.cardCount || cards.length} kart</p>`;
-        const list = cards.length
-            ? `<ul class="worlds-deck-cards">${cards.map((c) => `<li>${c.qty || 1}× ${escapeHtml(c.name || '?')}</li>`).join('')}</ul>`
-            : '<p>Brak kart w payloadzie.</p>';
+        const withArt = cards.filter((c) => c && c.image).length;
+        let list = '<p>Brak kart w payloadzie.</p>';
+        if (cards.length && withArt > 0) {
+            list = `<div class="worlds-deck-grid">${cards.map((c) => {
+                const name = escapeHtml(c.name || '?');
+                const qty = c.qty || 1;
+                const img = c.image ? escapeHtml(String(c.image)) : '';
+                const href = img || '#';
+                const art = img
+                    ? `<img src="${img}" alt="${name}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+                    : `<span class="worlds-deck-tile__ph">${escapeHtml((c.name || '?').trim().charAt(0).toUpperCase() || '?')}</span>`;
+                const tag = img ? 'a' : 'div';
+                const linkAttrs = img ? ` href="${href}" target="_blank" rel="noopener noreferrer"` : '';
+                return `<${tag} class="worlds-deck-tile"${linkAttrs} title="${qty}× ${name}">
+                    <span class="worlds-deck-tile__qty">${qty}×</span>
+                    <div class="worlds-deck-tile__art">${art}</div>
+                    <p class="worlds-deck-tile__name">${name}</p>
+                </${tag}>`;
+            }).join('')}</div>`;
+        } else if (cards.length) {
+            list = `<ul class="worlds-deck-cards-fallback">${cards.map((c) => `<li>${c.qty || 1}× ${escapeHtml(c.name || '?')}</li>`).join('')}</ul>`;
+        }
         const rph = data.deck.rphUrl || `https://tcg.ravensburgerplay.com/decks/${encodeURIComponent(deckId)}`;
         panel.innerHTML = `<h4>${escapeHtml(data.deck.name || playerName || 'Talia')}</h4>${inkLine}${list}
             <p style="font-size:12px;color:var(--text-mute);margin-top:8px"><a href="${escapeHtml(rph)}" target="_blank" rel="noopener">Otwórz na RPH</a></p>`;

@@ -87,8 +87,23 @@ $sampleDeck = [
     'sections' => [[
         'name' => 'Main',
         'cards' => [
-            ['quantity' => 2, 'card' => ['display_name' => 'Woody - Waiting for a Friend']],
-            ['quantity' => 1, 'card' => ['display_name' => 'Alan-a-Dale - Loyal Bard']],
+            [
+                'quantity' => 2,
+                'card' => [
+                    'display_name' => 'Woody - Waiting for a Friend',
+                    'attribute_values' => [
+                        'Card Image' => 'https://storage.googleapis.com/spicerack_media/cards/disney-lorcana/woody.webp',
+                        'Ink Cost' => 1,
+                    ],
+                ],
+            ],
+            [
+                'quantity' => 1,
+                'card' => [
+                    'display_name' => 'Alan-a-Dale - Loyal Bard',
+                    'image_url' => 'https://evil.example/nope.png',
+                ],
+            ],
         ],
     ]],
 ];
@@ -97,6 +112,9 @@ assert_true(!empty($norm['ok']), 'normalize ok');
 assert_true(count($norm['deck']['cards']) === 2, 'normalize cards');
 assert_true((int)$norm['deck']['cards'][0]['qty'] === 2, 'normalize qty');
 assert_true(count($norm['deck']['inks']) === 3, 'normalize 3 inks sealed');
+assert_true(str_contains((string)$norm['deck']['cards'][0]['image'], 'spicerack_media'), 'card image from Card Image');
+assert_true((int)$norm['deck']['cards'][0]['cost'] === 1, 'card ink cost');
+assert_true($norm['deck']['cards'][1]['image'] === null, 'reject non-spicerack image');
 
 $meta = lorcana_worlds_meta_from_inks_list([
     $norm['deck']['inks'],

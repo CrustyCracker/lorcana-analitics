@@ -125,7 +125,8 @@ function lorcana_worlds_registrations_cache_file($eventId) {
 
 function lorcana_worlds_deck_cache_file($deckId) {
     $safe = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$deckId);
-    return LORCANA_CACHE_ROOT . '/cache_worlds_deck_' . $safe . '.json';
+    // v2: includes card image URLs from attribute_values["Card Image"]
+    return LORCANA_CACHE_ROOT . '/cache_worlds_deck_v2_' . $safe . '.json';
 }
 
 /**
@@ -198,6 +199,31 @@ function lorcana_worlds_inks_from_deck_json(array $j) {
 }
 
 /**
+ * Safe public card art URL from deckbuilder card payload.
+ */
+function lorcana_worlds_card_image_url(array $card) {
+    $attrs = is_array($card['attribute_values'] ?? null) ? $card['attribute_values'] : [];
+    $candidates = [
+        $attrs['Card Image'] ?? null,
+        $card['image_url'] ?? null,
+        $card['image'] ?? null,
+    ];
+    foreach ($candidates as $url) {
+        if (!is_string($url)) {
+            continue;
+        }
+        $url = trim($url);
+        if ($url === '') {
+            continue;
+        }
+        if (preg_match('#^https://storage\.googleapis\.com/spicerack_media/#i', $url)) {
+            return $url;
+        }
+    }
+    return null;
+}
+
+/**
  * Normalize deckbuilder JSON into hub deck shape.
  *
  * @return array{ok:bool,deck?:array,error?:string,blocked?:bool}
@@ -227,12 +253,21 @@ function lorcana_worlds_normalize_deckbuilder_json(array $j, $deckId) {
                 continue;
             }
             $card = is_array($c['card'] ?? null) ? $c['card'] : [];
+            $attrs = is_array($card['attribute_values'] ?? null) ? $card['attribute_values'] : [];
             $name = (string)($card['display_name'] ?? $card['name'] ?? $c['name'] ?? $c['card_name'] ?? '?');
+            $cost = $attrs['Ink Cost'] ?? $card['mana_cost'] ?? $card['cmc'] ?? null;
+            if (is_array($cost)) {
+                $cost = null;
+            }
+            $type = (string)($card['type'] ?? $attrs['Type'] ?? '');
             $cards[] = [
                 'name' => html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
                 'qty' => (int)($c['quantity'] ?? $c['count'] ?? $c['qty'] ?? 1),
                 'set' => $card['set_code'] ?? $card['set_name'] ?? null,
                 'section' => $secName !== '' ? $secName : null,
+                'image' => lorcana_worlds_card_image_url($card),
+                'cost' => is_numeric($cost) ? (int)$cost : null,
+                'type' => $type !== '' ? $type : null,
             ];
         }
     }
