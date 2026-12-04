@@ -2358,11 +2358,19 @@ function renderWorldsHubFormat(role, data) {
         : '';
     const regs = Array.isArray(f.registrations) ? f.registrations : [];
     const roster = regs.length
-        ? `<div class="worlds-roster">${regs.map((p) => `
-            <button type="button" class="${p.deckId ? 'has-deck' : ''}" ${p.deckId ? `onclick="openWorldsDeck('${escapeHtml(p.deckId)}','${escapeHtml(p.name)}')"` : 'disabled'} title="${p.deckId ? 'Pokaż listę (jeśli RPH odblokuje)' : 'Brak deck_id'}">
+        ? `<div class="worlds-roster">${regs.map((p) => {
+            const inkLabel = Array.isArray(p.inks) && p.inks.length
+                ? p.inks.map((i) => i.name || i.key).filter(Boolean).join(' / ')
+                : '';
+            let sub = 'brak listy';
+            if (p.deckId) {
+                sub = inkLabel || p.deckName || 'lista złożona';
+            }
+            return `<button type="button" class="${p.deckId ? 'has-deck' : ''}" ${p.deckId ? `onclick="openWorldsDeck('${escapeHtml(p.deckId)}','${escapeHtml(p.name)}')"` : 'disabled'} title="${p.deckId ? 'Pokaż listę' : 'Brak deck_id'}">
                 <strong>${escapeHtml(p.name)}</strong><br>
-                <span style="color:var(--text-mute)">${p.deckId ? 'lista złożona' : 'brak listy'}</span>
-            </button>`).join('')}</div>`
+                <span style="color:var(--text-mute)">${escapeHtml(sub)}</span>
+            </button>`;
+        }).join('')}</div>`
         : '<p class="worlds-format-meta">Brak listy rejestracji.</p>';
 
     const liveHint = role === 'core'
@@ -2398,7 +2406,7 @@ function renderWorldsHubMetaStrip(data) {
         const pairs = Array.isArray(meta.pairs) ? meta.pairs.slice(0, 6) : [];
         const body = meta.known > 0
             ? pairs.map((p) => `<div class="pair-row"><span>${escapeHtml(p.label)}</span><span>${p.count} · ${p.pct}%</span></div>`).join('')
-            : `<div class="meta-empty">Brak publicznych atramentów (meta pojawi się z pairings / gdy RPH odsłoni deskryptory).</div>`;
+            : `<div class="meta-empty">Brak atramentów w listach (jeszcze).</div>`;
         return `<div class="worlds-meta-card"><h4>Meta · ${escapeHtml(f.label || role)}</h4>
             <div class="meta-empty" style="margin-bottom:6px">znane: ${meta.known || 0} / ${meta.totalPlayers || f.playerCount || 0}</div>
             ${body}</div>`;
@@ -2416,15 +2424,22 @@ async function openWorldsDeck(deckId, playerName) {
         const data = await res.json();
         if (!data?.ok || !data.deck) {
             panel.innerHTML = `<h4>${escapeHtml(playerName || 'Talia')}</h4>
-                <p>${escapeHtml(data?.error || 'Lista niedostępna publicznie w RPH.')}</p>
-                <p style="font-size:12px;color:var(--text-mute)">deck_id: <code>${escapeHtml(deckId)}</code></p>`;
+                <p>${escapeHtml(data?.error || 'Lista niedostępna.')}</p>
+                <p style="font-size:12px;color:var(--text-mute)">deck_id: <code>${escapeHtml(deckId)}</code>
+                · <a href="https://tcg.ravensburgerplay.com/decks/${encodeURIComponent(deckId)}" target="_blank" rel="noopener">RPH</a></p>`;
             return;
         }
         const cards = Array.isArray(data.deck.cards) ? data.deck.cards : [];
+        const inks = Array.isArray(data.deck.inks) ? data.deck.inks : [];
+        const inkLine = inks.length
+            ? `<p class="worlds-format-meta">${inks.map((i) => escapeHtml(i.name || i.key)).join(' · ')}${data.deck.format ? ' · ' + escapeHtml(String(data.deck.format)) : ''} · ${data.deck.cardCount || cards.length} kart</p>`
+            : `<p class="worlds-format-meta">${data.deck.format ? escapeHtml(String(data.deck.format)) + ' · ' : ''}${data.deck.cardCount || cards.length} kart</p>`;
         const list = cards.length
             ? `<ul class="worlds-deck-cards">${cards.map((c) => `<li>${c.qty || 1}× ${escapeHtml(c.name || '?')}</li>`).join('')}</ul>`
-            : '<p>Brak kart w payloadzie (deskryptor bez listy).</p>';
-        panel.innerHTML = `<h4>${escapeHtml(data.deck.name || playerName || 'Talia')}</h4>${list}`;
+            : '<p>Brak kart w payloadzie.</p>';
+        const rph = data.deck.rphUrl || `https://tcg.ravensburgerplay.com/decks/${encodeURIComponent(deckId)}`;
+        panel.innerHTML = `<h4>${escapeHtml(data.deck.name || playerName || 'Talia')}</h4>${inkLine}${list}
+            <p style="font-size:12px;color:var(--text-mute);margin-top:8px"><a href="${escapeHtml(rph)}" target="_blank" rel="noopener">Otwórz na RPH</a></p>`;
     } catch (e) {
         panel.innerHTML = `<h4>${escapeHtml(playerName || 'Talia')}</h4><p>Błąd pobierania listy.</p>`;
     }

@@ -1,14 +1,18 @@
 <?php
 /**
  * Worlds 2026 hub: three RPH events (Core live + Infinity/Sealed deck submissions).
- * Full card decklists are often auth/visibility gated on PlayHub — we surface roster,
- * deck_id presence, and ink meta when descriptors become public.
+ * Public lists live at hydraproxy `/api/v2/deckbuilder/decks/{id}/` (NOT `/api/v2/decks/{id}/`
+ * which 404s). The SPA also SSR-renders https://tcg.ravensburgerplay.com/decks/{id}.
  */
 
 if (!defined('LORCANA_WORLDS_DEFAULT_CORE')) {
     define('LORCANA_WORLDS_DEFAULT_CORE', 1294131);
     define('LORCANA_WORLDS_DEFAULT_INFINITY', 1294133); // NOT 1298633 (unrelated event)
     define('LORCANA_WORLDS_DEFAULT_SEALED', 1298647);
+}
+
+if (!defined('LORCANA_WORLDS_DECK_CACHE_TTL')) {
+    define('LORCANA_WORLDS_DECK_CACHE_TTL', 1800); // 30 min
 }
 
 function lorcana_worlds_structure_copy() {
@@ -119,6 +123,141 @@ function lorcana_worlds_registrations_cache_file($eventId) {
     return LORCANA_CACHE_ROOT . '/cache_' . (int)$eventId . '.worlds_regs.json';
 }
 
+function lorcana_worlds_deck_cache_file($deckId) {
+    $safe = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)$deckId);
+    return LORCANA_CACHE_ROOT . '/cache_worlds_deck_' . $safe . '.json';
+}
+
+/**
+ * Compact ink list for Worlds (Sealed allows ≤3). Prefer descriptor.values.
+ *
+ * @return list<array{key:string,name:string,hex:?string}>
+ */
+function lorcana_worlds_inks_from_deck_json(array $j) {
+    $out = [];
+    $seen = [];
+    $push = static function ($key, $name = null, $hex = null) use (&$out, &$seen) {
+        $key = strtolower(trim((string)$key));
+        if ($key === '' || isset($seen[$key])) {
+            return;
+        }
+        $seen[$key] = true;
+        $display = trim((string)($name ?? ''));
+        if ($display === '') {
+            $display = ucfirst($key);
+        }
+        $hexOut = null;
+        if (is_string($hex) && preg_match('/^#?[0-9A-Fa-f]{6}$/', $hex)) {
+            $hexOut = str_starts_with($hex, '#') ? $hex : ('#' . $hex);
+        }
+        $out[] = ['key' => $key, 'name' => $display, 'hex' => $hexOut];
+    };
+
+    $values = $j['descriptor']['values'] ?? null;
+    if (is_array($values)) {
+        foreach ($values as $v) {
+            if (is_string($v) || is_numeric($v)) {
+                $push($v);
+            }
+        }
+    }
+
+    $ddl = $j['descriptor_label'] ?? $j['deck_descriptor_label'] ?? null;
+    if (!$out && is_array($ddl) && function_exists('lorcana_slim_deck_descriptor')) {
+        // slim caps at 2 — read parts/symbols ourselves for 3-ink Sealed.
+        $parts = $ddl['parts'] ?? null;
+        if (is_array($parts)) {
+            foreach ($parts as $part) {
+                if (!is_array($part)) {
+                    continue;
+                }
+                $symbols = $part['symbols'] ?? null;
+                if (is_array($symbols)) {
+                    foreach ($symbols as $sym) {
+                        if (!is_array($sym)) {
+                            continue;
+                        }
+                        $push($sym['symbol_key'] ?? $sym['name'] ?? '', $sym['name'] ?? null, $sym['hex_code'] ?? $sym['hex'] ?? null);
+                    }
+                }
+            }
+        }
+        if (!$out) {
+            $slim = lorcana_slim_deck_descriptor($ddl);
+            if (is_array($slim)) {
+                foreach ($slim as $ink) {
+                    if (is_array($ink)) {
+                        $push($ink['key'] ?? '', $ink['name'] ?? null, $ink['hex'] ?? null);
+                    }
+                }
+            }
+        }
+    }
+
+    return array_slice($out, 0, 3);
+}
+
+/**
+ * Normalize deckbuilder JSON into hub deck shape.
+ *
+ * @return array{ok:bool,deck?:array,error?:string,blocked?:bool}
+ */
+function lorcana_worlds_normalize_deckbuilder_json(array $j, $deckId) {
+    if (isset($j['error']) || isset($j['detail'])) {
+        return [
+            'ok' => false,
+            'blocked' => true,
+            'error' => (string)($j['error'] ?? $j['detail'] ?? 'deck API error'),
+        ];
+    }
+    if (!isset($j['id']) && !isset($j['sections']) && !isset($j['name'])) {
+        return ['ok' => false, 'blocked' => true, 'error' => 'Nieznany payload deckbuildera.'];
+    }
+
+    $cards = [];
+    $sections = is_array($j['sections'] ?? null) ? $j['sections'] : [];
+    foreach ($sections as $sec) {
+        if (!is_array($sec)) {
+            continue;
+        }
+        $secName = (string)($sec['name'] ?? $sec['section_type'] ?? '');
+        $rawCards = is_array($sec['cards'] ?? null) ? $sec['cards'] : [];
+        foreach ($rawCards as $c) {
+            if (!is_array($c)) {
+                continue;
+            }
+            $card = is_array($c['card'] ?? null) ? $c['card'] : [];
+            $name = (string)($card['display_name'] ?? $card['name'] ?? $c['name'] ?? $c['card_name'] ?? '?');
+            $cards[] = [
+                'name' => html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                'qty' => (int)($c['quantity'] ?? $c['count'] ?? $c['qty'] ?? 1),
+                'set' => $card['set_code'] ?? $card['set_name'] ?? null,
+                'section' => $secName !== '' ? $secName : null,
+            ];
+        }
+    }
+
+    $inks = lorcana_worlds_inks_from_deck_json($j);
+    $format = $j['format'] ?? null;
+    if (is_array($format)) {
+        $format = $format['name'] ?? $format['slug'] ?? null;
+    }
+
+    return [
+        'ok' => true,
+        'deck' => [
+            'id' => (string)($j['id'] ?? $deckId),
+            'name' => (string)($j['name'] ?? 'Talia'),
+            'format' => $format,
+            'cards' => $cards,
+            'cardCount' => (int)($j['card_count'] ?? count($cards)),
+            'inks' => $inks ?: null,
+            'rphUrl' => 'https://tcg.ravensburgerplay.com/decks/' . rawurlencode((string)$deckId),
+            'source' => 'deckbuilder',
+        ],
+    ];
+}
+
 /**
  * @return array{ok:bool,players:list,decksKnown:int,error?:string,fetchedAt?:int}
  */
@@ -194,80 +333,116 @@ function lorcana_worlds_fetch_registrations($eventId, $token = null, $force = fa
 }
 
 /**
- * Attempt to load a public deck payload. Returns null + reason when RPH blocks.
+ * Load a public deck via deckbuilder API (correct path). Cached on disk.
  *
  * @return array{ok:bool,deck?:array,error?:string,blocked?:bool}
  */
-function lorcana_worlds_fetch_deck($deckId, $token = null) {
+function lorcana_worlds_fetch_deck($deckId, $token = null, $force = false) {
     $deckId = trim((string)$deckId);
-    if ($deckId === '' || !function_exists('lorcana_fetch_url_with_status')) {
+    if ($deckId === '' || !preg_match('/^[a-zA-Z0-9_-]{8,80}$/', $deckId)) {
         return ['ok' => false, 'error' => 'brak deck id', 'blocked' => false];
     }
-    if ($token === null && function_exists('lorcana_load_auth_token')) {
-        $token = lorcana_load_auth_token();
+    if (!function_exists('lorcana_fetch_url_with_status')) {
+        return ['ok' => false, 'error' => 'brak playhub_fetch', 'blocked' => false];
     }
-    $urls = [
-        "https://api.cloudflare.ravensburgerplay.com/hydraproxy/api/v2/decks/{$deckId}/",
-        "https://api.cloudflare.ravensburgerplay.com/hydraproxy/api/v2/user-decks/{$deckId}/",
-    ];
-    foreach ($urls as $url) {
-        $res = lorcana_fetch_url_with_status($url, $token, true);
-        $j = json_decode($res['body'] ?? '', true);
-        if (!is_array($j)) {
-            continue;
-        }
-        if (isset($j['error']) || isset($j['detail']) || (isset($j['status']) && !isset($j['cards']) && !isset($j['name']))) {
-            continue;
-        }
-        // Slim card list if present
-        $cards = [];
-        $rawCards = $j['cards'] ?? $j['deck_cards'] ?? $j['sections'] ?? null;
-        if (is_array($rawCards)) {
-            foreach ($rawCards as $c) {
-                if (!is_array($c)) {
-                    continue;
-                }
-                $cards[] = [
-                    'name' => (string)($c['name'] ?? $c['card_name'] ?? $c['title'] ?? '?'),
-                    'qty' => (int)($c['quantity'] ?? $c['count'] ?? $c['qty'] ?? 1),
-                    'set' => $c['set'] ?? $c['set_code'] ?? null,
-                ];
+
+    $cacheFile = lorcana_worlds_deck_cache_file($deckId);
+    if (!$force && is_file($cacheFile)) {
+        $age = time() - (int)@filemtime($cacheFile);
+        if ($age >= 0 && $age < LORCANA_WORLDS_DECK_CACHE_TTL) {
+            $cached = json_decode((string)@file_get_contents($cacheFile), true);
+            if (is_array($cached) && !empty($cached['ok']) && is_array($cached['deck'] ?? null)) {
+                return $cached;
             }
         }
+    }
+
+    // Public deckbuilder detail — works without auth. Legacy /api/v2/decks/{id}/ 404s.
+    $url = "https://api.cloudflare.ravensburgerplay.com/hydraproxy/api/v2/deckbuilder/decks/{$deckId}/";
+    $res = lorcana_fetch_url_with_status($url, null, true);
+    $j = json_decode($res['body'] ?? '', true);
+    if (!is_array($j)) {
         return [
-            'ok' => true,
-            'deck' => [
-                'id' => $deckId,
-                'name' => (string)($j['name'] ?? $j['title'] ?? 'Talia'),
-                'format' => $j['format'] ?? $j['gameplay_format']['name'] ?? null,
-                'cards' => $cards,
-                'cardCount' => count($cards),
-                'inks' => function_exists('lorcana_slim_deck_descriptor')
-                    ? lorcana_slim_deck_descriptor($j['deck_descriptor_label'] ?? $j['descriptor'] ?? null)
-                    : null,
-            ],
+            'ok' => false,
+            'blocked' => true,
+            'error' => 'Deckbuilder nie zwrócił JSON (HTTP ' . (int)($res['code'] ?? 0) . ').',
         ];
     }
-    return [
-        'ok' => false,
-        'blocked' => true,
-        'error' => 'RPH nie udostępnia publicznych decklist (effective_show_decklists_to_opponents=false / endpoint decków zwraca błąd).',
-    ];
+    $normalized = lorcana_worlds_normalize_deckbuilder_json($j, $deckId);
+    if (!empty($normalized['ok'])) {
+        @file_put_contents($cacheFile, json_encode($normalized, JSON_UNESCAPED_UNICODE), LOCK_EX);
+    }
+    return $normalized;
 }
 
-function lorcana_worlds_meta_from_payload(array $payload) {
+/**
+ * Parallel fetch many decks (uses cache per id).
+ *
+ * @param list<string> $deckIds
+ * @return array<string, array>
+ */
+function lorcana_worlds_fetch_decks_many(array $deckIds, $token = null, $force = false) {
+    $out = [];
+    $needUrls = [];
+    foreach ($deckIds as $id) {
+        $id = trim((string)$id);
+        if ($id === '' || !preg_match('/^[a-zA-Z0-9_-]{8,80}$/', $id)) {
+            continue;
+        }
+        if (!$force) {
+            $cacheFile = lorcana_worlds_deck_cache_file($id);
+            if (is_file($cacheFile)) {
+                $age = time() - (int)@filemtime($cacheFile);
+                if ($age >= 0 && $age < LORCANA_WORLDS_DECK_CACHE_TTL) {
+                    $cached = json_decode((string)@file_get_contents($cacheFile), true);
+                    if (is_array($cached) && !empty($cached['ok'])) {
+                        $out[$id] = $cached;
+                        continue;
+                    }
+                }
+            }
+        }
+        $needUrls[$id] = "https://api.cloudflare.ravensburgerplay.com/hydraproxy/api/v2/deckbuilder/decks/{$id}/";
+    }
+
+    if ($needUrls) {
+        if (function_exists('lorcana_fetch_urls_parallel')) {
+            $rawMap = lorcana_fetch_urls_parallel($needUrls, null, true);
+            foreach ($needUrls as $id => $_url) {
+                $j = $rawMap[$id] ?? null;
+                if (!is_array($j)) {
+                    $out[$id] = ['ok' => false, 'blocked' => true, 'error' => 'Brak odpowiedzi deckbuildera.'];
+                    continue;
+                }
+                $normalized = lorcana_worlds_normalize_deckbuilder_json($j, $id);
+                if (!empty($normalized['ok'])) {
+                    @file_put_contents(
+                        lorcana_worlds_deck_cache_file($id),
+                        json_encode($normalized, JSON_UNESCAPED_UNICODE),
+                        LOCK_EX
+                    );
+                }
+                $out[$id] = $normalized;
+            }
+        } else {
+            foreach (array_keys($needUrls) as $id) {
+                $out[$id] = lorcana_worlds_fetch_deck($id, $token, true);
+            }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Build meta breakdown from a list of ink arrays (one per player).
+ *
+ * @param list<list<array>|null> $inksList
+ */
+function lorcana_worlds_meta_from_inks_list(array $inksList, $totalPlayers = 0) {
     $pairs = [];
     $singles = [];
     $known = 0;
-    $stand = $payload['standings']['standings'] ?? [];
-    if (!is_array($stand)) {
-        $stand = [];
-    }
-    foreach ($stand as $row) {
-        if (!is_array($row)) {
-            continue;
-        }
-        $inks = $row['inks'] ?? null;
+    foreach ($inksList as $inks) {
         if (!is_array($inks) || !$inks) {
             continue;
         }
@@ -315,10 +490,29 @@ function lorcana_worlds_meta_from_payload(array $payload) {
     });
     return [
         'known' => $known,
-        'totalPlayers' => count($stand) ?: (int)($payload['playerCount'] ?? 0),
+        'totalPlayers' => $totalPlayers > 0 ? $totalPlayers : $known,
         'pairs' => $pairRows,
         'singles' => $singleRows,
     ];
+}
+
+function lorcana_worlds_meta_from_payload(array $payload) {
+    $stand = $payload['standings']['standings'] ?? [];
+    if (!is_array($stand)) {
+        $stand = [];
+    }
+    $inksList = [];
+    foreach ($stand as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $inks = $row['inks'] ?? null;
+        $inksList[] = is_array($inks) && $inks ? $inks : null;
+    }
+    return lorcana_worlds_meta_from_inks_list(
+        $inksList,
+        count($stand) ?: (int)($payload['playerCount'] ?? 0)
+    );
 }
 
 function lorcana_worlds_format_summary($role, $eventId, $token = null, $forceRegs = false) {
@@ -374,23 +568,48 @@ function lorcana_worlds_format_summary($role, $eventId, $token = null, $forceReg
         }
     }
 
-    // Probe one deck to learn public visibility (cached lightly via note).
-    $probeId = null;
+    $deckIds = [];
     foreach ($summary['registrations'] as $p) {
         if (!empty($p['deckId'])) {
-            $probeId = $p['deckId'];
-            break;
+            $deckIds[] = (string)$p['deckId'];
         }
     }
-    if ($probeId) {
-        $deck = lorcana_worlds_fetch_deck($probeId, $token);
-        if (!empty($deck['ok'])) {
-            $summary['decklistsPublic'] = true;
-            $summary['decklistsNote'] = 'Listy kart dostępne publicznie z RPH.';
-        } else {
-            $summary['decklistsPublic'] = false;
-            $summary['decklistsNote'] = $deck['error']
-                ?? 'Pełne listy kart są na razie niedostępne publicznie w API RPH (deck_id jest, treść zablokowana).';
+    $deckIds = array_values(array_unique($deckIds));
+
+    if ($deckIds) {
+        $deckMap = lorcana_worlds_fetch_decks_many($deckIds, $token, $forceRegs);
+        $okCount = 0;
+        $inksList = [];
+        foreach ($summary['registrations'] as &$p) {
+            $did = $p['deckId'] ?? null;
+            if (!$did || empty($deckMap[$did]['ok'])) {
+                $inksList[] = null;
+                continue;
+            }
+            $okCount++;
+            $deck = $deckMap[$did]['deck'];
+            $inks = is_array($deck['inks'] ?? null) ? $deck['inks'] : null;
+            $p['inks'] = $inks;
+            $p['deckName'] = $deck['name'] ?? null;
+            $p['deckCardCount'] = $deck['cardCount'] ?? null;
+            $p['deckFormat'] = $deck['format'] ?? null;
+            $inksList[] = $inks;
+        }
+        unset($p);
+
+        $summary['decklistsPublic'] = $okCount > 0;
+        $summary['decksLoaded'] = $okCount;
+        $summary['decklistsNote'] = $okCount > 0
+            ? ("Listy z RPH deckbuilder: {$okCount}/" . count($deckIds) . ' dostępnych.')
+            : 'Nie udało się pobrać list z /api/v2/deckbuilder/decks/{id}/.';
+
+        $metaFromDecks = lorcana_worlds_meta_from_inks_list(
+            $inksList,
+            max($summary['playerCount'], count($summary['registrations']))
+        );
+        // Prefer deck-derived meta when richer than standings cache.
+        if (($metaFromDecks['known'] ?? 0) >= ($summary['meta']['known'] ?? 0)) {
+            $summary['meta'] = $metaFromDecks;
         }
     } else {
         $summary['decklistsNote'] = 'Brak deck_id w rejestracjach — listy jeszcze nie złożone albo niedostępne.';
@@ -426,7 +645,7 @@ function lorcana_worlds_hub_payload(array $cfg = null, $token = null, $force = f
         'formats' => $formats,
         'notes' => [
             'infinityEventCorrected' => 'Brief podawał 1298633 — to obcy event (Pink Elephant). Oficjalne Infinity Deck Submission Worlds = 1294133.',
-            'decklists' => 'RPH wystawia deck_id na rejestracjach, ale GET /decks/{id} zwraca błąd póki effective_show_decklists_to_opponents=false.',
+            'decklists' => 'Publiczne listy: GET hydraproxy /api/v2/deckbuilder/decks/{id}/ (stary /api/v2/decks/{id}/ zwraca 404). effective_show_decklists_to_opponents nie jest hard-stopem.',
         ],
         'generatedAt' => time(),
     ];

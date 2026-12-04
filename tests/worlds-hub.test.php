@@ -56,4 +56,42 @@ assert_true((int)$slot['swissRounds'] === 11, 'slot swiss default 11');
 $struct = lorcana_worlds_structure_copy();
 assert_true(count($struct['days']) === 3, 'structure 3 days');
 
+$sampleDeck = [
+    'id' => '7c53b783-1bf6-4d34-ac50-0e16501c6f74',
+    'name' => "Schuyler D's Deck",
+    'format' => 'Sealed',
+    'card_count' => 50,
+    'descriptor' => ['kind' => 'symbols', 'values' => ['amber', 'emerald', 'steel']],
+    'descriptor_label' => [
+        'label' => 'Amber, Emerald, Steel',
+        'parts' => [[
+            'symbols' => [
+                ['symbol_key' => 'amber', 'name' => 'Amber', 'hex_code' => '#FFA500'],
+                ['symbol_key' => 'emerald', 'name' => 'Emerald', 'hex_code' => '#50C878'],
+                ['symbol_key' => 'steel', 'name' => 'Steel', 'hex_code' => '#71797E'],
+            ],
+        ]],
+    ],
+    'sections' => [[
+        'name' => 'Main',
+        'cards' => [
+            ['quantity' => 2, 'card' => ['display_name' => 'Woody - Waiting for a Friend']],
+            ['quantity' => 1, 'card' => ['display_name' => 'Alan-a-Dale - Loyal Bard']],
+        ],
+    ]],
+];
+$norm = lorcana_worlds_normalize_deckbuilder_json($sampleDeck, $sampleDeck['id']);
+assert_true(!empty($norm['ok']), 'normalize ok');
+assert_true(count($norm['deck']['cards']) === 2, 'normalize cards');
+assert_true((int)$norm['deck']['cards'][0]['qty'] === 2, 'normalize qty');
+assert_true(count($norm['deck']['inks']) === 3, 'normalize 3 inks sealed');
+
+$meta = lorcana_worlds_meta_from_inks_list([
+    $norm['deck']['inks'],
+    [['key' => 'amber', 'name' => 'Amber'], ['key' => 'steel', 'name' => 'Steel']],
+    null,
+], 3);
+assert_true((int)$meta['known'] === 2, 'meta known from decks');
+assert_true(!empty($meta['pairs']), 'meta pairs');
+
 echo "ALL PASS\n";
