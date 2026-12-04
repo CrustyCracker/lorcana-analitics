@@ -154,7 +154,7 @@ function lorcana_site_config_file() {
     return LORCANA_CACHE_ROOT . '/site_config.json';
 }
 
-/** Known DLC / CCQ modes → cut defaults. */
+/** Known DLC / CCQ / Worlds modes → cut defaults. */
 function lorcana_prize_mode_defaults($mode) {
     $m = lorcana_normalize_prize_mode($mode);
     if ($m === 'MAIN1') {
@@ -165,6 +165,10 @@ function lorcana_prize_mode_defaults($mode) {
     }
     if ($m === 'CCQ') {
         return ['cutSize' => 8, 'cutRule' => 'hard', 'label' => 'CCQ / Infinity'];
+    }
+    if ($m === 'WORLDS') {
+        // 11 Swiss (3 Sealed + 4 Core + 4 Infinity) → hard Top 8 Core bracket.
+        return ['cutSize' => 8, 'cutRule' => 'hard', 'label' => 'Worlds 2026'];
     }
     return ['cutSize' => 8, 'cutRule' => 'hard', 'label' => 'Własny'];
 }
@@ -179,6 +183,9 @@ function lorcana_normalize_prize_mode($value) {
     }
     if (in_array($m, ['CCQ', 'INFINITY', 'CCQ_INFINITY'], true)) {
         return 'CCQ';
+    }
+    if (in_array($m, ['WORLDS', 'WORLD', 'WC', 'WORLD_CHAMPIONSHIP'], true)) {
+        return 'WORLDS';
     }
     return 'custom';
 }
@@ -223,7 +230,7 @@ function lorcana_parse_melee_tournament_id($raw) {
 }
 
 /**
- * @return array{id:string,eventId:int,name:string,mode:string,cutSize:int,cutRule:string,swissRounds:?int,source:string,meleeUrl:?string}
+ * @return array{id:string,eventId:int,name:string,mode:string,cutSize:int,cutRule:string,swissRounds:?int,source:string,meleeUrl:?string,worldsRole:?string}
  */
 function lorcana_normalize_tournament_slot($raw, $fallbackEventId = 1007231) {
     $source = 'playhub';
@@ -298,6 +305,15 @@ function lorcana_normalize_tournament_slot($raw, $fallbackEventId = 1007231) {
     if (is_array($raw) && array_key_exists('swissRounds', $raw)) {
         $swiss = lorcana_normalize_swiss_rounds($raw['swissRounds']);
     }
+    if ($defaultsMode === 'WORLDS' && $swiss === null) {
+        $swiss = 11;
+    }
+
+    $worldsRole = null;
+    if (is_array($raw) && isset($raw['worldsRole'])) {
+        require_once __DIR__ . '/worlds_hub.php';
+        $worldsRole = lorcana_normalize_worlds_role($raw['worldsRole']);
+    }
 
     return [
         'id' => $id,
@@ -309,6 +325,7 @@ function lorcana_normalize_tournament_slot($raw, $fallbackEventId = 1007231) {
         'swissRounds' => $swiss,
         'source' => $source,
         'meleeUrl' => $meleeUrl,
+        'worldsRole' => $worldsRole,
     ];
 }
 
@@ -343,6 +360,10 @@ function lorcana_apply_mode_defaults_to_slot(array $slot, $force = false) {
     if ($force) {
         $slot['cutSize'] = (int)$defs['cutSize'];
         $slot['cutRule'] = (string)$defs['cutRule'];
+        $mode = lorcana_normalize_prize_mode($slot['mode'] ?? 'custom');
+        if ($mode === 'WORLDS' && ($slot['swissRounds'] ?? null) === null) {
+            $slot['swissRounds'] = 11;
+        }
     }
     return $slot;
 }
@@ -378,6 +399,14 @@ function lorcana_site_config_defaults() {
         'defaultCutRule' => (string)$slot['cutRule'],
         /** null = goście biorą liczbę rund z PlayHub (gdy brak lokalnego override). */
         'defaultSwissRounds' => null,
+        'worldsHub' => function_exists('lorcana_worlds_hub_defaults')
+            ? lorcana_worlds_hub_defaults()
+            : [
+                'enabled' => false,
+                'coreEventId' => 1294131,
+                'infinityEventId' => 1294133,
+                'sealedEventId' => 1298647,
+            ],
         'updatedAt' => null,
         'updatedBy' => null,
     ];
@@ -513,6 +542,7 @@ function lorcana_hydrate_tournaments(array $data, array $defaults) {
  * }
  */
 function lorcana_load_site_config() {
+    require_once __DIR__ . '/worlds_hub.php';
     $defaults = lorcana_site_config_defaults();
     $path = lorcana_site_config_file();
     if (!is_file($path)) {
@@ -538,6 +568,7 @@ function lorcana_load_site_config() {
         'defaultCutSize' => (int)$hydrated['defaultCutSize'],
         'defaultCutRule' => (string)$hydrated['defaultCutRule'],
         'defaultSwissRounds' => $hydrated['defaultSwissRounds'] === null ? null : (int)$hydrated['defaultSwissRounds'],
+        'worldsHub' => lorcana_normalize_worlds_hub($data['worldsHub'] ?? $defaults['worldsHub'] ?? null),
         'updatedAt' => isset($data['updatedAt']) ? (string)$data['updatedAt'] : null,
         'updatedBy' => isset($data['updatedBy']) ? (string)$data['updatedBy'] : null,
     ];
@@ -561,6 +592,7 @@ function lorcana_find_tournament(array $cfg, $tournamentId) {
  * @return array updated config
  */
 function lorcana_save_site_config(array $patch) {
+    require_once __DIR__ . '/worlds_hub.php';
     $current = lorcana_load_site_config();
 
     if (isset($patch['predictionAlgorithm'])) {
@@ -568,6 +600,13 @@ function lorcana_save_site_config(array $patch) {
         if (in_array($algo, ['montecarlo', 'hybrid', 'exact'], true)) {
             $current['predictionAlgorithm'] = $algo;
         }
+    }
+
+    if (isset($patch['worldsHub']) && is_array($patch['worldsHub'])) {
+        $current['worldsHub'] = lorcana_normalize_worlds_hub(array_merge(
+            is_array($current['worldsHub'] ?? null) ? $current['worldsHub'] : lorcana_worlds_hub_defaults(),
+            $patch['worldsHub']
+        ));
     }
 
     // Full tournaments replace (from admin form).
@@ -693,6 +732,7 @@ function lorcana_save_site_config(array $patch) {
         'defaultCutSize' => (int)$current['defaultCutSize'],
         'defaultCutRule' => (string)$current['defaultCutRule'],
         'defaultSwissRounds' => $current['defaultSwissRounds'],
+        'worldsHub' => lorcana_normalize_worlds_hub($current['worldsHub'] ?? null),
         'updatedAt' => $current['updatedAt'],
         'updatedBy' => $current['updatedBy'],
     ];
@@ -740,6 +780,7 @@ function lorcana_save_site_config(array $patch) {
 }
 
 function lorcana_public_site_config() {
+    require_once __DIR__ . '/worlds_hub.php';
     $cfg = lorcana_load_site_config();
     $publicTournaments = [];
     foreach ($cfg['tournaments'] as $t) {
@@ -755,8 +796,10 @@ function lorcana_public_site_config() {
             'meleeUrl' => isset($t['meleeUrl']) && $t['meleeUrl'] !== null && $t['meleeUrl'] !== ''
                 ? (string)$t['meleeUrl']
                 : null,
+            'worldsRole' => lorcana_normalize_worlds_role($t['worldsRole'] ?? null),
         ];
     }
+    $hub = lorcana_resolve_worlds_hub_config($cfg);
     return [
         'activeEventId' => (int)$cfg['activeEventId'],
         'activeTournamentId' => (string)$cfg['activeTournamentId'],
@@ -765,6 +808,7 @@ function lorcana_public_site_config() {
         'defaultCutSize' => (int)$cfg['defaultCutSize'],
         'defaultCutRule' => (string)$cfg['defaultCutRule'],
         'defaultSwissRounds' => $cfg['defaultSwissRounds'] === null ? null : (int)$cfg['defaultSwissRounds'],
+        'worldsHub' => $hub,
         'updatedAt' => $cfg['updatedAt'],
     ];
 }

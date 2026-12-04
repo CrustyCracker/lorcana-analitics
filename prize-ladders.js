@@ -52,6 +52,17 @@
             topCutStyle: 'se',
             note: 'Lokalny format CCQ / Infinity.'
         },
+        WORLDS: {
+            mode: 'WORLDS',
+            day1Rounds: 7,
+            day2Rounds: 4,
+            totalSwissRounds: 11,
+            day2MinPoints: null,
+            hasTopCut: true,
+            topCutSize: 8,
+            topCutStyle: 'se',
+            note: 'Worlds 2026: 3 Sealed + 4 Core + 4 Infinity Swiss → hard Top 8 Core (Bo5).'
+        },
         custom: {
             mode: 'custom',
             day1Rounds: null,
@@ -69,6 +80,7 @@
         MAIN1: { cutSize: 32, cutRule: 'soft', label: 'DLC MAIN1', swissRounds: 15 },
         MAIN2: { cutSize: 8, cutRule: 'hard', label: 'DLC MAIN2', swissRounds: 11 },
         CCQ: { cutSize: 8, cutRule: 'hard', label: 'CCQ / Infinity', swissRounds: null },
+        WORLDS: { cutSize: 8, cutRule: 'hard', label: 'Worlds 2026', swissRounds: 11 },
         custom: { cutSize: 8, cutRule: 'hard', label: 'Własny tryb', swissRounds: null }
     };
 
@@ -128,6 +140,19 @@
                 { id: 't2', kind: 'hard_rank', topN: 2, category: 'cut', short: 'Finał', detail: 'Awans do finału', tableChip: false }
             ]
         },
+        WORLDS: {
+            id: 'WORLDS',
+            title: 'Worlds 2026',
+            blurb: '11 Swiss (3 Super Sealed + 4 Core + 4 Infinity) → hard Top 8 Core single-elim. Finał: Sealed / Core / (ew.) Infinity.',
+            inviteSoftTopN: null,
+            day2MinPoints: null,
+            rungs: [
+                { id: 'part', kind: 'participation', category: 'promo', short: 'Udział Worlds', detail: '38 zaproszonych Illumineerów', tableChip: false },
+                { id: 't8', kind: 'hard_rank', topN: 8, category: 'cut', short: 'Top 8 Core', detail: 'Hard Top 8 po 11 Swiss → drabinka Core Bo5', tableChip: true, chip: 'T8', chipTitle: 'Top 8 Worlds (hard, po Swiss)' },
+                { id: 't2', kind: 'hard_rank', topN: 2, category: 'cut', short: 'Finał', detail: 'Niedzielny finał Bo3 meczów (Sealed/Core/Infinity)', tableChip: true, chip: 'F', chipTitle: 'Finał Worlds' },
+                { id: 't1', kind: 'hard_rank', topN: 1, category: 'cut', short: 'Mistrz świata', detail: 'Zwycięzca Worlds 2026', tableChip: false }
+            ]
+        },
         custom: {
             id: 'custom',
             title: 'Własny tryb',
@@ -145,6 +170,7 @@
         if (m === 'MAIN1' || m === 'DLC_MAIN1' || m === 'ME1') return 'MAIN1';
         if (m === 'MAIN2' || m === 'DLC_MAIN2' || m === 'ME2') return 'MAIN2';
         if (m === 'CCQ' || m === 'INFINITY' || m === 'CCQ_INFINITY') return 'CCQ';
+        if (m === 'WORLDS' || m === 'WORLD' || m === 'WC' || m === 'WORLD_CHAMPIONSHIP') return 'WORLDS';
         return 'custom';
     }
 
@@ -580,6 +606,7 @@
         const id = normalizeMode(mode);
         const format = getFormatProfile(id);
         if (id === 'MAIN1') return 8;
+        if (id === 'WORLDS') return 8;
         if (id === 'MAIN2') return format.hasTopCut ? 8 : 0;
         const n = Number(configuredCutSize);
         if (Number.isFinite(n) && n >= 2) return n;

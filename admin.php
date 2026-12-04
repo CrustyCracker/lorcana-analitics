@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/lib/playhub_cache.php';
 require_once __DIR__ . '/lib/site_config.php';
+require_once __DIR__ . '/lib/worlds_hub.php';
 
 $adminHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443)
@@ -66,6 +67,7 @@ function admin_parse_tournaments_from_post(): array {
     $swissList = $_POST['t_swissRounds'] ?? [];
     $sources = $_POST['t_source'] ?? [];
     $meleeUrls = $_POST['t_meleeUrl'] ?? [];
+    $worldsRoles = $_POST['t_worldsRole'] ?? [];
 
     if (!is_array($ids)) {
         $ids = [];
@@ -101,6 +103,8 @@ function admin_parse_tournaments_from_post(): array {
                 $cutRule = 'hard';
             }
         }
+        require_once __DIR__ . '/lib/worlds_hub.php';
+        $worldsRole = lorcana_normalize_worlds_role($worldsRoles[$i] ?? null);
         $out[] = [
             'id' => (string)($ids[$i] ?? ''),
             'eventId' => $eid,
@@ -111,6 +115,7 @@ function admin_parse_tournaments_from_post(): array {
             'swissRounds' => $swissRaw === '' ? null : $swissRaw,
             'source' => $source,
             'meleeUrl' => $meleeUrl !== '' ? $meleeUrl : null,
+            'worldsRole' => $worldsRole,
         ];
     }
     return $out;
@@ -184,10 +189,17 @@ if (admin_is_logged_in() && isset($_POST['save_config'])) {
         if ($activeTid === '' || !in_array($activeTid, array_column($tournaments, 'id'), true)) {
             $activeTid = (string)$tournaments[0]['id'];
         }
+        $worldsHub = [
+            'enabled' => !empty($_POST['worldsHubEnabled']),
+            'coreEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsCoreEventId'] ?? '')),
+            'infinityEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsInfinityEventId'] ?? '')),
+            'sealedEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsSealedEventId'] ?? '')),
+        ];
         $saved = lorcana_save_site_config([
             'tournaments' => $tournaments,
             'activeTournamentId' => $activeTid,
             'predictionAlgorithm' => $algo,
+            'worldsHub' => $worldsHub,
             'updatedBy' => 'admin',
         ]);
         $names = array_map(static function ($t) {
@@ -199,6 +211,29 @@ if (admin_is_logged_in() && isset($_POST['save_config'])) {
             . ' · algo=' . $algo
             . '. Lista: ' . implode('; ', $names);
     }
+}
+
+if (admin_is_logged_in() && isset($_POST['apply_worlds_preset'])) {
+    admin_require_post();
+    admin_require_csrf();
+    $hub = [
+        'enabled' => true,
+        'coreEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsCoreEventId'] ?? LORCANA_WORLDS_DEFAULT_CORE)),
+        'infinityEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsInfinityEventId'] ?? LORCANA_WORLDS_DEFAULT_INFINITY)),
+        'sealedEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsSealedEventId'] ?? LORCANA_WORLDS_DEFAULT_SEALED)),
+    ];
+    $hub = lorcana_normalize_worlds_hub($hub);
+    $slots = lorcana_worlds_preset_slots($hub);
+    $saved = lorcana_save_site_config([
+        'tournaments' => $slots,
+        'activeTournamentId' => 't_worlds_core',
+        'worldsHub' => $hub,
+        'predictionAlgorithm' => 'exact',
+        'updatedBy' => 'admin-worlds-preset',
+    ]);
+    $flash = 'Preset WORLDS 2026: 3 sloty (Core #' . (int)$hub['coreEventId']
+        . ', Infinity #' . (int)$hub['infinityEventId']
+        . ', Sealed #' . (int)$hub['sealedEventId'] . '). Hub włączony.';
 }
 
 if (admin_is_logged_in() && isset($_POST['force_refresh'])) {
@@ -227,6 +262,7 @@ if (admin_is_logged_in() && isset($_POST['force_refresh'])) {
 }
 
 $cfg = lorcana_load_site_config();
+$wh = lorcana_normalize_worlds_hub($cfg['worldsHub'] ?? null);
 $cacheStatuses = [];
 if (admin_is_logged_in()) {
     foreach ($cfg['tournaments'] as $t) {
@@ -449,12 +485,23 @@ if (admin_is_logged_in()) {
                                             'MAIN1' => 'DLC MAIN1 (soft EUC Top32+ties)',
                                             'MAIN2' => 'DLC MAIN2 (hard Top8 invite)',
                                             'CCQ' => 'CCQ / Infinity',
+                                            'WORLDS' => 'WORLDS 2026 (hard Top8 · 11 Swiss)',
                                             'custom' => 'Własny (ręczny cut)',
                                         ];
                                         foreach ($modes as $val => $label):
                                         ?>
                                             <option value="<?= $val ?>" <?= $t['mode'] === $val ? 'selected' : '' ?>><?= $label ?></option>
                                         <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label>Rola Worlds</label>
+                                    <?php $wr = (string)($t['worldsRole'] ?? ''); ?>
+                                    <select name="t_worldsRole[]" data-worlds-role>
+                                        <option value="" <?= $wr === '' ? 'selected' : '' ?>>—</option>
+                                        <option value="core" <?= $wr === 'core' ? 'selected' : '' ?>>Core (live)</option>
+                                        <option value="infinity" <?= $wr === 'infinity' ? 'selected' : '' ?>>Infinity (listy)</option>
+                                        <option value="sealed" <?= $wr === 'sealed' ? 'selected' : '' ?>>Sealed (listy)</option>
                                     </select>
                                 </div>
                                 <div>
@@ -480,11 +527,35 @@ if (admin_is_logged_in()) {
                     <?php endforeach; ?>
                 </div>
 
+                <div class="card" style="margin:14px 0;padding:14px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(0,0,0,.18);">
+                    <h3 style="margin:0 0 8px;font-size:15px;">Hub WORLDS 2026</h3>
+                    <p class="meta" style="margin-top:0;">Trzy eventy RPH: Core live + Infinity/Sealed deck submission. Infinity w briefie <code>1298633</code> to zły ID — poprawny: <code>1294133</code>.</p>
+                    <label class="check-row">
+                        <input type="checkbox" name="worldsHubEnabled" value="1" <?= !empty($wh['enabled']) ? 'checked' : '' ?>>
+                        Włącz publiczny hub Worlds na stronie głównej
+                    </label>
+                    <div class="slot-grid" style="margin-top:10px;">
+                        <div>
+                            <label>Core event ID</label>
+                            <input type="number" name="worldsCoreEventId" inputmode="numeric" value="<?= (int)$wh['coreEventId'] ?>">
+                        </div>
+                        <div>
+                            <label>Infinity listy ID</label>
+                            <input type="number" name="worldsInfinityEventId" inputmode="numeric" value="<?= (int)$wh['infinityEventId'] ?>">
+                        </div>
+                        <div>
+                            <label>Sealed listy ID</label>
+                            <input type="number" name="worldsSealedEventId" inputmode="numeric" value="<?= (int)$wh['sealedEventId'] ?>">
+                        </div>
+                    </div>
+                    <p class="meta">Po ustawieniu ID zapisz konfigurację, albo użyj osobnego przycisku presetu poniżej formularza.</p>
+                </div>
+
                 <div class="slot-actions" style="margin-bottom:14px;">
                     <button type="button" class="secondary" id="addTournamentSlot">+ Dodaj turniej</button>
                     <label class="check-row" style="margin:0;">
                         <input type="checkbox" name="applyModeDefaults" value="1">
-                        Przy zapisie nadpisz cut wartościami trybu (MAIN1→32 soft, MAIN2→8 hard…)
+                        Przy zapisie nadpisz cut wartościami trybu (MAIN1→32 soft, MAIN2→8 hard, WORLDS→8 hard…)
                     </label>
                 </div>
 
@@ -500,6 +571,15 @@ if (admin_is_logged_in()) {
                     <p class="meta" style="margin-top:12px;">Ostatnia zmiana: <strong><?= htmlspecialchars((string)$cfg['updatedAt'], ENT_QUOTES, 'UTF-8') ?></strong></p>
                 <?php endif; ?>
             </div>
+        </form>
+
+        <form method="post" class="card" style="margin-top:12px;" onsubmit="return confirm('Zastąpić listę turniejów presetem Worlds (3 sloty Core/Infinity/Sealed)?');">
+            <input type="hidden" name="csrf" value="<?= htmlspecialchars(admin_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+            <input type="hidden" name="worldsCoreEventId" value="<?= (int)$wh['coreEventId'] ?>">
+            <input type="hidden" name="worldsInfinityEventId" value="<?= (int)$wh['infinityEventId'] ?>">
+            <input type="hidden" name="worldsSealedEventId" value="<?= (int)$wh['sealedEventId'] ?>">
+            <button type="submit" name="apply_worlds_preset" value="1" class="secondary">Zastosuj preset WORLDS (3 sloty)</button>
+            <p class="meta">Tworzy sloty Core #<?= (int)$wh['coreEventId'] ?>, Infinity #<?= (int)$wh['infinityEventId'] ?>, Sealed #<?= (int)$wh['sealedEventId'] ?> i włącza hub.</p>
         </form>
 
         <div class="card">
@@ -576,7 +656,17 @@ if (admin_is_logged_in()) {
                             <option value="MAIN1">DLC MAIN1 (soft EUC Top32+ties)</option>
                             <option value="MAIN2" selected>DLC MAIN2 (hard Top8 invite)</option>
                             <option value="CCQ">CCQ / Infinity</option>
+                            <option value="WORLDS">WORLDS 2026 (hard Top8 · 11 Swiss)</option>
                             <option value="custom">Własny (ręczny cut)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label>Rola Worlds</label>
+                        <select name="t_worldsRole[]" data-worlds-role>
+                            <option value="" selected>—</option>
+                            <option value="core">Core (live)</option>
+                            <option value="infinity">Infinity (listy)</option>
+                            <option value="sealed">Sealed (listy)</option>
                         </select>
                     </div>
                     <div>
@@ -602,9 +692,11 @@ if (admin_is_logged_in()) {
         (function () {
             const MODE_DEFAULTS = {
                 // Swiss: MAIN1 8+7=15 then hard T8; MAIN2 8+3=11 no playoffs; Day2 ≥18 after Day1
+                // WORLDS: 3 Sealed + 4 Core + 4 Infinity = 11 → hard Top 8
                 MAIN1: { cutSize: 32, cutRule: 'soft', swissRounds: 15 },
                 MAIN2: { cutSize: 8, cutRule: 'hard', swissRounds: 11 },
                 CCQ: { cutSize: 8, cutRule: 'hard', swissRounds: null },
+                WORLDS: { cutSize: 8, cutRule: 'hard', swissRounds: 11 },
                 custom: { cutSize: 8, cutRule: 'hard', swissRounds: null }
             };
             const host = document.getElementById('tournamentSlots');

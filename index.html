@@ -2137,6 +2137,173 @@
             animation: none;
         }
 
+        .worlds-hub {
+            margin: 0 0 18px;
+            background:
+                radial-gradient(ellipse 80% 60% at 10% 0%, rgba(212,160,23,.14), transparent 55%),
+                linear-gradient(165deg, rgba(12,24,48,.96), rgba(8,14,28,.98));
+            border: 1px solid rgba(212,160,23,.22);
+        }
+        .worlds-hub__head {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            gap: 12px;
+            align-items: flex-start;
+            margin-bottom: 14px;
+        }
+        .worlds-hub__eyebrow {
+            margin: 0 0 4px;
+            font-size: 12px;
+            letter-spacing: .04em;
+            text-transform: uppercase;
+            color: var(--gold-dim);
+        }
+        .worlds-hub__title {
+            margin: 0;
+            font-size: clamp(1.45rem, 3vw, 1.85rem);
+            color: #fff;
+            font-family: var(--font-display, var(--font-ui));
+        }
+        .worlds-hub__lede {
+            margin: 6px 0 0;
+            color: var(--text-dim);
+            font-size: 14px;
+            max-width: 46rem;
+        }
+        .worlds-hub__tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        .worlds-hub__tab {
+            border: 1px solid var(--line);
+            background: var(--navy-950);
+            color: var(--text-dim);
+            border-radius: var(--radius);
+            padding: 10px 14px;
+            font-weight: 700;
+            font-size: 14px;
+            cursor: pointer;
+            font-family: var(--font-ui);
+        }
+        .worlds-hub__tab.active {
+            border-color: var(--line-gold);
+            color: var(--gold-bright);
+            background: rgba(212, 160, 23, 0.12);
+        }
+        .worlds-hub__tab .tab-sub {
+            display: block;
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-mute);
+            margin-top: 2px;
+        }
+        .worlds-hub__schedule {
+            display: grid;
+            gap: 10px;
+            margin-bottom: 14px;
+        }
+        @media (min-width: 800px) {
+            .worlds-hub__schedule { grid-template-columns: repeat(3, 1fr); }
+        }
+        .worlds-day {
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            padding: 10px 12px;
+            background: rgba(0,0,0,.2);
+        }
+        .worlds-day h4 {
+            margin: 0 0 6px;
+            font-size: 13px;
+            color: var(--gold-bright);
+        }
+        .worlds-day ul {
+            margin: 0;
+            padding-left: 1.1rem;
+            color: var(--text-dim);
+            font-size: 12px;
+            line-height: 1.45;
+        }
+        .worlds-hub__body {
+            margin-top: 4px;
+        }
+        .worlds-format-card h3 {
+            margin: 0 0 6px;
+            color: #fff;
+            font-size: 1.05rem;
+        }
+        .worlds-format-meta {
+            font-size: 13px;
+            color: var(--text-dim);
+            margin-bottom: 10px;
+        }
+        .worlds-roster {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+            gap: 6px;
+            max-height: 280px;
+            overflow: auto;
+            margin: 10px 0;
+        }
+        .worlds-roster button {
+            text-align: left;
+            border: 1px solid var(--line);
+            background: var(--navy-950);
+            color: var(--text);
+            border-radius: 8px;
+            padding: 8px 10px;
+            font-size: 12px;
+            cursor: pointer;
+            font-family: var(--font-ui);
+        }
+        .worlds-roster button.has-deck { border-color: rgba(212,160,23,.35); }
+        .worlds-roster button:hover { border-color: var(--line-gold); color: var(--gold-bright); }
+        .worlds-deck-panel {
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            padding: 12px;
+            background: rgba(0,0,0,.25);
+            margin-top: 8px;
+            font-size: 13px;
+            color: var(--text-dim);
+        }
+        .worlds-deck-panel h4 { margin: 0 0 8px; color: #fff; }
+        .worlds-deck-cards { margin: 0; padding-left: 1.1rem; columns: 2; gap: 18px; }
+        @media (max-width: 640px) { .worlds-deck-cards { columns: 1; } }
+        .worlds-hub__meta {
+            margin-top: 18px;
+            display: grid;
+            gap: 12px;
+        }
+        @media (min-width: 900px) {
+            .worlds-hub__meta { grid-template-columns: repeat(3, 1fr); }
+        }
+        .worlds-meta-card {
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            padding: 12px;
+            background: rgba(0,0,0,.22);
+        }
+        .worlds-meta-card h4 {
+            margin: 0 0 8px;
+            font-size: 13px;
+            color: var(--gold-bright);
+        }
+        .worlds-meta-card .meta-empty {
+            font-size: 12px;
+            color: var(--text-mute);
+        }
+        .worlds-meta-card .pair-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+            color: var(--text-dim);
+            padding: 2px 0;
+        }
+
         .tournament-switcher {
             display: flex;
             flex-wrap: wrap;
@@ -2434,6 +2601,22 @@
         </details>
     </div>
 </div>
+
+<!-- WORLDS 2026 hub — Core / Infinity / Sealed -->
+<section class="worlds-hub panel" id="worldsHub" hidden aria-labelledby="worldsHubHeading">
+    <div class="worlds-hub__head">
+        <div>
+            <p class="worlds-hub__eyebrow">Analityka karciana by Crusty</p>
+            <h2 id="worldsHubHeading" class="worlds-hub__title">Worlds 2026</h2>
+            <p class="worlds-hub__lede" id="worldsHubLede">Hub trzech formatów: Core live · Infinity listy · Super Sealed listy.</p>
+        </div>
+        <button type="button" class="btn-secondary worlds-hub__refresh" id="worldsHubRefreshBtn" onclick="refreshWorldsHub(true)">Odśwież hub</button>
+    </div>
+    <div class="worlds-hub__tabs" id="worldsHubTabs" role="tablist" aria-label="Format Worlds"></div>
+    <div class="worlds-hub__schedule" id="worldsHubSchedule"></div>
+    <div class="worlds-hub__body" id="worldsHubBody" aria-live="polite"></div>
+    <div class="worlds-hub__meta" id="worldsHubMeta" aria-label="Meta trzech formatów"></div>
+</section>
 
 <!-- Soft anti-ID (MAIN1) — front and center host; filled when soft cut -->
 <div id="frontSoftEucHost" class="front-soft-host" style="display:none;" aria-live="polite"></div>

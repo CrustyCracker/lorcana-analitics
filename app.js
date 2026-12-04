@@ -85,6 +85,12 @@ let siteConfig = {
     defaultCutSize: 4,
     defaultCutRule: 'hard',
     defaultSwissRounds: null,
+    worldsHub: {
+        enabled: false,
+        coreEventId: 1294131,
+        infinityEventId: 1294133,
+        sealedEventId: 1298647
+    },
     updatedAt: null
 };
 /** Currently selected public tournament slot (from admin list). */
@@ -736,8 +742,19 @@ function applyPublicSiteConfigPayload(data) {
             cutRule: t.cutRule === 'soft' ? 'soft' : 'hard',
             swissRounds: t.swissRounds == null || t.swissRounds === '' ? null : Number(t.swissRounds),
             source: String(t.source || 'playhub').toLowerCase() === 'melee' ? 'melee' : 'playhub',
-            meleeUrl: t.meleeUrl ? String(t.meleeUrl) : null
+            meleeUrl: t.meleeUrl ? String(t.meleeUrl) : null,
+            worldsRole: ['core', 'infinity', 'sealed'].includes(String(t.worldsRole || ''))
+                ? String(t.worldsRole)
+                : null
         })).filter((t) => t.id && t.eventId > 0);
+    }
+    if (data.worldsHub && typeof data.worldsHub === 'object') {
+        siteConfig.worldsHub = {
+            enabled: Boolean(data.worldsHub.enabled),
+            coreEventId: Number(data.worldsHub.coreEventId) || 1294131,
+            infinityEventId: Number(data.worldsHub.infinityEventId) || 1294133,
+            sealedEventId: Number(data.worldsHub.sealedEventId) || 1298647
+        };
     }
     if (data.predictionAlgorithm) {
         siteConfig.predictionAlgorithm = data.predictionAlgorithm;
@@ -777,6 +794,7 @@ function applyPublicSiteConfigPayload(data) {
         }
     }
     renderTournamentSwitcher();
+    scheduleWorldsHubRefresh();
     return siteConfig;
 }
 
@@ -880,6 +898,7 @@ const TIE_GOAL_PRESETS = Object.freeze({
 const TIE_GOAL_KEYS_BY_MODE = Object.freeze({
     MAIN1: Object.freeze(['top8', 'top16', 'continentals', 'gaston']),
     MAIN2: Object.freeze(['top8', 'top32']),
+    WORLDS: Object.freeze(['top8', 'top2']),
     OTHER: Object.freeze(['top2', 'top4', 'top8', 'top16', 'top32'])
 });
 
@@ -892,6 +911,7 @@ function getTieGoalKeysForMode(mode = getActiveTournamentMode()) {
     const m = normalizeTieGoalMode(mode);
     if (m === 'MAIN1') return TIE_GOAL_KEYS_BY_MODE.MAIN1.slice();
     if (m === 'MAIN2') return TIE_GOAL_KEYS_BY_MODE.MAIN2.slice();
+    if (m === 'WORLDS') return TIE_GOAL_KEYS_BY_MODE.WORLDS.slice();
     return TIE_GOAL_KEYS_BY_MODE.OTHER.slice();
 }
 
@@ -940,6 +960,22 @@ function getTieGoalCatalogForMode(mode = getActiveTournamentMode()) {
                     label: 'Top 32',
                     sub: 'twardy · Madam Mim',
                     hint: 'Hard Top 32 — promo Madam Mim (bez soft EUC).'
+                });
+            }
+        }
+        if (m === 'WORLDS') {
+            if (key === 'top8') {
+                return Object.assign({}, base, {
+                    label: 'Top 8 Worlds',
+                    sub: 'twardy · po 11 Swiss',
+                    hint: 'Hard Top 8 po 3 Sealed + 4 Core + 4 Infinity → drabinka Core Bo5.'
+                });
+            }
+            if (key === 'top2') {
+                return Object.assign({}, base, {
+                    label: 'Finał',
+                    sub: 'twardy Top 2',
+                    hint: 'Niedzielny finał: Sealed / Core / (ew.) Infinity.'
                 });
             }
         }
@@ -2210,12 +2246,203 @@ function scrollToMobileSection(sectionId, btnEl) {
     }
 }
 
+/** —— Worlds 2026 hub —— */
+let worldsHubData = null;
+let worldsHubActiveRole = 'core';
+let worldsHubFetchGen = 0;
+
+function worldsHubEnabled() {
+    if (siteConfig?.worldsHub?.enabled) return true;
+    return (siteConfig?.tournaments || []).some((t) =>
+        String(t.mode || '').toUpperCase() === 'WORLDS' || t.worldsRole
+    );
+}
+
+function scheduleWorldsHubRefresh() {
+    if (typeof document === 'undefined') return;
+    const host = document.getElementById('worldsHub');
+    if (!host) return;
+    if (!worldsHubEnabled()) {
+        host.hidden = true;
+        return;
+    }
+    host.hidden = false;
+    refreshWorldsHub(false);
+}
+
+async function refreshWorldsHub(force = false) {
+    const host = document.getElementById('worldsHub');
+    if (!host || !worldsHubEnabled()) {
+        if (host) host.hidden = true;
+        return;
+    }
+    host.hidden = false;
+    const gen = ++worldsHubFetchGen;
+    const apiBase = (typeof window !== 'undefined' && window.LORCANA_API_BASE) ? String(window.LORCANA_API_BASE) : '';
+    const url = `${apiBase}api.php?action=worlds_hub${force ? '&refresh=1' : ''}`;
+    try {
+        const res = await fetch(url, { cache: 'no-cache' });
+        const data = await res.json();
+        if (gen !== worldsHubFetchGen) return;
+        worldsHubData = data;
+        renderWorldsHub(data);
+    } catch (e) {
+        const body = document.getElementById('worldsHubBody');
+        if (body) body.innerHTML = `<p class="worlds-format-meta">Nie udało się pobrać huba Worlds.</p>`;
+    }
+}
+
+function renderWorldsHub(data) {
+    if (!data || !data.formats) return;
+    const lede = document.getElementById('worldsHubLede');
+    if (lede && data.structure?.title) {
+        lede.textContent = `${data.structure.title}. Switcher poniżej łączy Core (live) z listami Infinity i Super Sealed.`;
+    }
+    const schedule = document.getElementById('worldsHubSchedule');
+    if (schedule && Array.isArray(data.structure?.days)) {
+        schedule.innerHTML = data.structure.days.map((d) => `
+            <div class="worlds-day">
+                <h4>${escapeHtml(d.day)}</h4>
+                <ul>${(d.items || []).map((i) => `<li>${escapeHtml(i)}</li>`).join('')}</ul>
+            </div>
+        `).join('');
+    }
+    const tabs = document.getElementById('worldsHubTabs');
+    const roles = [
+        { role: 'core', label: 'Core', sub: 'live pairings / standings' },
+        { role: 'infinity', label: 'Infinity', sub: 'deck submission' },
+        { role: 'sealed', label: 'Super Sealed', sub: 'deck submission' }
+    ];
+    if (tabs) {
+        tabs.innerHTML = roles.map((r) => {
+            const f = data.formats[r.role] || {};
+            const n = f.playerCount || (f.registrations || []).length || 0;
+            return `<button type="button" class="worlds-hub__tab${worldsHubActiveRole === r.role ? ' active' : ''}" role="tab" aria-selected="${worldsHubActiveRole === r.role}" data-worlds-role="${r.role}" onclick="selectWorldsHubRole('${r.role}')">
+                ${escapeHtml(r.label)}
+                <span class="tab-sub">${escapeHtml(r.sub)} · ${n} graczy</span>
+            </button>`;
+        }).join('');
+    }
+    renderWorldsHubFormat(worldsHubActiveRole, data);
+    renderWorldsHubMetaStrip(data);
+}
+
+function selectWorldsHubRole(role) {
+    worldsHubActiveRole = role;
+    if (worldsHubData) renderWorldsHub(worldsHubData);
+    if (role === 'core') {
+        const tid = (siteConfig.tournaments || []).find((t) => t.worldsRole === 'core');
+        if (tid) applyTournamentSelection(tid, { track: true });
+        else if (siteConfig?.worldsHub?.coreEventId) {
+            const eventInput = document.getElementById('eventId');
+            if (eventInput) eventInput.value = String(siteConfig.worldsHub.coreEventId);
+            startTracking();
+        }
+    }
+}
+
+function renderWorldsHubFormat(role, data) {
+    const body = document.getElementById('worldsHubBody');
+    if (!body) return;
+    const f = data.formats?.[role];
+    if (!f) {
+        body.innerHTML = '<p class="worlds-format-meta">Brak danych formatu.</p>';
+        return;
+    }
+    const status = f.displayStatus || '—';
+    const rounds = (f.activeRound != null && f.totalRounds != null)
+        ? `${f.activeRound}/${f.totalRounds}`
+        : '—';
+    const note = f.decklistsNote
+        ? `<p class="worlds-format-meta">${escapeHtml(f.decklistsNote)}</p>`
+        : '';
+    const regs = Array.isArray(f.registrations) ? f.registrations : [];
+    const roster = regs.length
+        ? `<div class="worlds-roster">${regs.map((p) => `
+            <button type="button" class="${p.deckId ? 'has-deck' : ''}" ${p.deckId ? `onclick="openWorldsDeck('${escapeHtml(p.deckId)}','${escapeHtml(p.name)}')"` : 'disabled'} title="${p.deckId ? 'Pokaż listę (jeśli RPH odblokuje)' : 'Brak deck_id'}">
+                <strong>${escapeHtml(p.name)}</strong><br>
+                <span style="color:var(--text-mute)">${p.deckId ? 'lista złożona' : 'brak listy'}</span>
+            </button>`).join('')}</div>`
+        : '<p class="worlds-format-meta">Brak listy rejestracji.</p>';
+
+    const liveHint = role === 'core'
+        ? `<p class="worlds-format-meta">Live standings/pairings: przełącz slot <strong>Worlds · Core</strong> powyżej albo kliknij zakładkę Core (ładuje event #${f.eventId}).</p>`
+        : '';
+
+    body.innerHTML = `
+        <div class="worlds-format-card">
+            <h3>${escapeHtml(f.label || role)} <span style="color:var(--text-mute);font-weight:600;font-size:13px">#${f.eventId}</span></h3>
+            <div class="worlds-format-meta">
+                ${escapeHtml(f.eventName || '—')} · status <strong>${escapeHtml(String(status))}</strong>
+                · runda <strong>${escapeHtml(String(rounds))}</strong>
+                · graczy <strong>${f.playerCount || regs.length}</strong>
+                · deck_id <strong>${f.decksKnown || 0}</strong>
+                · <a href="${escapeHtml(f.rphUrl || '#')}" target="_blank" rel="noopener">RPH</a>
+            </div>
+            ${liveHint}
+            ${note}
+            <h4 style="margin:12px 0 6px;color:#fff;font-size:14px;">Roster / listy</h4>
+            ${roster}
+            <div id="worldsDeckPanel" class="worlds-deck-panel" hidden></div>
+        </div>
+    `;
+}
+
+function renderWorldsHubMetaStrip(data) {
+    const host = document.getElementById('worldsHubMeta');
+    if (!host) return;
+    const roles = ['core', 'infinity', 'sealed'];
+    host.innerHTML = roles.map((role) => {
+        const f = data.formats?.[role] || {};
+        const meta = f.meta || {};
+        const pairs = Array.isArray(meta.pairs) ? meta.pairs.slice(0, 6) : [];
+        const body = meta.known > 0
+            ? pairs.map((p) => `<div class="pair-row"><span>${escapeHtml(p.label)}</span><span>${p.count} · ${p.pct}%</span></div>`).join('')
+            : `<div class="meta-empty">Brak publicznych atramentów (meta pojawi się z pairings / gdy RPH odsłoni deskryptory).</div>`;
+        return `<div class="worlds-meta-card"><h4>Meta · ${escapeHtml(f.label || role)}</h4>
+            <div class="meta-empty" style="margin-bottom:6px">znane: ${meta.known || 0} / ${meta.totalPlayers || f.playerCount || 0}</div>
+            ${body}</div>`;
+    }).join('');
+}
+
+async function openWorldsDeck(deckId, playerName) {
+    const panel = document.getElementById('worldsDeckPanel');
+    if (!panel) return;
+    panel.hidden = false;
+    panel.innerHTML = `<h4>${escapeHtml(playerName || 'Talia')}</h4><p>Ładowanie listy…</p>`;
+    const apiBase = (typeof window !== 'undefined' && window.LORCANA_API_BASE) ? String(window.LORCANA_API_BASE) : '';
+    try {
+        const res = await fetch(`${apiBase}api.php?action=worlds_deck&deckId=${encodeURIComponent(deckId)}`, { cache: 'no-cache' });
+        const data = await res.json();
+        if (!data?.ok || !data.deck) {
+            panel.innerHTML = `<h4>${escapeHtml(playerName || 'Talia')}</h4>
+                <p>${escapeHtml(data?.error || 'Lista niedostępna publicznie w RPH.')}</p>
+                <p style="font-size:12px;color:var(--text-mute)">deck_id: <code>${escapeHtml(deckId)}</code></p>`;
+            return;
+        }
+        const cards = Array.isArray(data.deck.cards) ? data.deck.cards : [];
+        const list = cards.length
+            ? `<ul class="worlds-deck-cards">${cards.map((c) => `<li>${c.qty || 1}× ${escapeHtml(c.name || '?')}</li>`).join('')}</ul>`
+            : '<p>Brak kart w payloadzie (deskryptor bez listy).</p>';
+        panel.innerHTML = `<h4>${escapeHtml(data.deck.name || playerName || 'Talia')}</h4>${list}`;
+    } catch (e) {
+        panel.innerHTML = `<h4>${escapeHtml(playerName || 'Talia')}</h4><p>Błąd pobierania listy.</p>`;
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.refreshWorldsHub = refreshWorldsHub;
+    window.selectWorldsHubRole = selectWorldsHubRole;
+    window.openWorldsDeck = openWorldsDeck;
+}
+
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const onReady = () => {
         if (window.innerWidth < 768) {
             toggleOfficialTableSection(true);
         }
         initDefaultEventAndAutoTrack();
+        scheduleWorldsHubRefresh();
     };
     if (document.readyState === 'loading') {
         window.addEventListener('DOMContentLoaded', onReady);

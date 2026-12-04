@@ -34,6 +34,7 @@ describe('prize ladder modes', () => {
         assert.equal(normalizeMode('ME1'), 'MAIN1');
         assert.equal(normalizeMode('DLC_MAIN2'), 'MAIN2');
         assert.equal(normalizeMode('Infinity'), 'CCQ');
+        assert.equal(normalizeMode('WORLDS'), 'WORLDS');
         assert.equal(normalizeMode('custom'), 'custom');
     });
 
@@ -76,6 +77,7 @@ describe('DLC format profiles', () => {
         assert.equal(f.hasTopCut, true);
         assert.equal(f.topCutSize, 8);
         assert.equal(getFormatSwissRounds('MAIN1'), 15);
+        assert.equal(getFormatSwissRounds('WORLDS'), 11);
     });
 
     it('MAIN2 is 8+3=11 Swiss with NO playoffs; Day2=18', () => {

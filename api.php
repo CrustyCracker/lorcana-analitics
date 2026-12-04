@@ -69,6 +69,27 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_config') {
     exit;
 }
 
+if (isset($_GET['action']) && $_GET['action'] === 'worlds_hub') {
+    require_once __DIR__ . '/lib/worlds_hub.php';
+    header('Cache-Control: private, max-age=15, stale-while-revalidate=60');
+    $force = isset($_GET['refresh']) || isset($_GET['force']);
+    echo json_encode(lorcana_worlds_hub_payload($siteConfig, $authToken, $force));
+    exit;
+}
+
+if (isset($_GET['action']) && $_GET['action'] === 'worlds_deck') {
+    require_once __DIR__ . '/lib/worlds_hub.php';
+    header('Cache-Control: private, max-age=30, stale-while-revalidate=120');
+    $deckId = trim((string)($_GET['deckId'] ?? ''));
+    if ($deckId === '' || !preg_match('/^[a-zA-Z0-9_-]{8,80}$/', $deckId)) {
+        http_response_code(400);
+        echo json_encode(['ok' => false, 'error' => 'Nieprawidłowy deckId.']);
+        exit;
+    }
+    echo json_encode(lorcana_worlds_fetch_deck($deckId, $authToken));
+    exit;
+}
+
 if (isset($_GET['action']) && $_GET['action'] === 'cache_status') {
     $eventId = isset($_GET['eventId']) ? filter_var($_GET['eventId'], FILTER_VALIDATE_INT) : $defaultEventId;
     if ($eventId === false || $eventId <= 0) {
