@@ -189,17 +189,15 @@ if (admin_is_logged_in() && isset($_POST['save_config'])) {
         if ($activeTid === '' || !in_array($activeTid, array_column($tournaments, 'id'), true)) {
             $activeTid = (string)$tournaments[0]['id'];
         }
-        $worldsHub = [
-            'enabled' => !empty($_POST['worldsHubEnabled']),
-            'coreEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsCoreEventId'] ?? '')),
-            'infinityEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsInfinityEventId'] ?? '')),
-            'sealedEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsSealedEventId'] ?? '')),
-        ];
+        // Worlds hub IDs są ustawiane wyłącznie one-click presetem — tu nie kasujemy.
+        $existingHub = lorcana_normalize_worlds_hub(
+            (lorcana_load_site_config()['worldsHub'] ?? null)
+        );
         $saved = lorcana_save_site_config([
             'tournaments' => $tournaments,
             'activeTournamentId' => $activeTid,
             'predictionAlgorithm' => $algo,
-            'worldsHub' => $worldsHub,
+            'worldsHub' => $existingHub,
             'updatedBy' => 'admin',
         ]);
         $names = array_map(static function ($t) {
@@ -216,13 +214,13 @@ if (admin_is_logged_in() && isset($_POST['save_config'])) {
 if (admin_is_logged_in() && isset($_POST['apply_worlds_preset'])) {
     admin_require_post();
     admin_require_csrf();
-    $hub = [
+    // One-click: zawsze oficjalne ID Worlds 2026 — zero ręcznego wpisywania.
+    $hub = lorcana_normalize_worlds_hub([
         'enabled' => true,
-        'coreEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsCoreEventId'] ?? LORCANA_WORLDS_DEFAULT_CORE)),
-        'infinityEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsInfinityEventId'] ?? LORCANA_WORLDS_DEFAULT_INFINITY)),
-        'sealedEventId' => (int)preg_replace('/\D+/', '', (string)($_POST['worldsSealedEventId'] ?? LORCANA_WORLDS_DEFAULT_SEALED)),
-    ];
-    $hub = lorcana_normalize_worlds_hub($hub);
+        'coreEventId' => LORCANA_WORLDS_DEFAULT_CORE,
+        'infinityEventId' => LORCANA_WORLDS_DEFAULT_INFINITY,
+        'sealedEventId' => LORCANA_WORLDS_DEFAULT_SEALED,
+    ]);
     $slots = lorcana_worlds_preset_slots($hub);
     $saved = lorcana_save_site_config([
         'tournaments' => $slots,
@@ -231,9 +229,10 @@ if (admin_is_logged_in() && isset($_POST['apply_worlds_preset'])) {
         'predictionAlgorithm' => 'exact',
         'updatedBy' => 'admin-worlds-preset',
     ]);
-    $flash = 'Preset WORLDS 2026: 3 sloty (Core #' . (int)$hub['coreEventId']
-        . ', Infinity #' . (int)$hub['infinityEventId']
-        . ', Sealed #' . (int)$hub['sealedEventId'] . '). Hub włączony.';
+    $flash = 'WORLDS 2026 włączony jednym kliknięciem: Core #' . (int)$hub['coreEventId']
+        . ' · Infinity #' . (int)$hub['infinityEventId']
+        . ' · Sealed #' . (int)$hub['sealedEventId']
+        . ' · hub publiczny ON · Can I Tie: exact.';
 }
 
 if (admin_is_logged_in() && isset($_POST['force_refresh'])) {
@@ -424,6 +423,33 @@ if (admin_is_logged_in()) {
             <p class="meta" style="margin-top:14px;">Sesja PHP — hasło nie trafia do publicznego JS.</p>
         </div>
     <?php else: ?>
+        <?php
+        $worldsDefaults = lorcana_worlds_hub_defaults();
+        $worldsLive = !empty($wh['enabled'])
+            && (int)$wh['coreEventId'] === (int)LORCANA_WORLDS_DEFAULT_CORE
+            && (int)$wh['infinityEventId'] === (int)LORCANA_WORLDS_DEFAULT_INFINITY
+            && (int)$wh['sealedEventId'] === (int)LORCANA_WORLDS_DEFAULT_SEALED;
+        ?>
+        <form method="post" class="card" style="border:1px solid rgba(212,160,23,.35);background:linear-gradient(135deg,rgba(212,160,23,.12),rgba(0,0,0,.22));" onsubmit="return confirm('Włączyć Worlds 2026 jednym kliknięciem?\n\nZastąpi listę turniejów 3 slotami (Core / Infinity / Sealed), włączy publiczny hub i Can I Tie (exact).\nID są wbudowane — nic nie wpisujesz.');">
+            <input type="hidden" name="csrf" value="<?= htmlspecialchars(admin_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+            <h2 style="margin-top:0;">Worlds 2026 — jeden klik</h2>
+            <p class="meta" style="margin-top:0;">
+                Ustawia tryb <strong>WORLDS</strong>, publiczny hub i 3 eventy RPH bez wpisywania ID:
+                Core <code>#<?= (int)$worldsDefaults['coreEventId'] ?></code>,
+                Infinity <code>#<?= (int)$worldsDefaults['infinityEventId'] ?></code>,
+                Sealed <code>#<?= (int)$worldsDefaults['sealedEventId'] ?></code>.
+            </p>
+            <?php if ($worldsLive): ?>
+                <p class="flash" style="margin:10px 0;">Hub Worlds jest już aktywny na tych ID.</p>
+            <?php elseif (!empty($wh['enabled'])): ?>
+                <p class="meta">Hub włączony, ale ID różnią się od oficjalnych — klik nadpisze domyślnymi Worlds 2026.</p>
+            <?php endif; ?>
+            <button type="submit" name="apply_worlds_preset" value="1" style="font-size:16px;padding:12px 18px;">
+                <?= $worldsLive ? 'Odśwież preset WORLDS (1 klik)' : 'Włącz Worlds 2026 (1 klik)' ?>
+            </button>
+            <p class="meta" style="margin-bottom:0;">Zastępuje listę slotów poniżej. Potem odśwież cache trzech eventów w sekcji Cache.</p>
+        </form>
+
         <form method="post" id="adminConfigForm">
             <input type="hidden" name="csrf" value="<?= htmlspecialchars(admin_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
             <div class="card">
@@ -527,29 +553,14 @@ if (admin_is_logged_in()) {
                     <?php endforeach; ?>
                 </div>
 
-                <div class="card" style="margin:14px 0;padding:14px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(0,0,0,.18);">
-                    <h3 style="margin:0 0 8px;font-size:15px;">Hub WORLDS 2026</h3>
-                    <p class="meta" style="margin-top:0;">Trzy eventy RPH: Core live + Infinity/Sealed deck submission. Infinity w briefie <code>1298633</code> to zły ID — poprawny: <code>1294133</code>.</p>
-                    <label class="check-row">
-                        <input type="checkbox" name="worldsHubEnabled" value="1" <?= !empty($wh['enabled']) ? 'checked' : '' ?>>
-                        Włącz publiczny hub Worlds na stronie głównej
-                    </label>
-                    <div class="slot-grid" style="margin-top:10px;">
-                        <div>
-                            <label>Core event ID</label>
-                            <input type="number" name="worldsCoreEventId" inputmode="numeric" value="<?= (int)$wh['coreEventId'] ?>">
-                        </div>
-                        <div>
-                            <label>Infinity listy ID</label>
-                            <input type="number" name="worldsInfinityEventId" inputmode="numeric" value="<?= (int)$wh['infinityEventId'] ?>">
-                        </div>
-                        <div>
-                            <label>Sealed listy ID</label>
-                            <input type="number" name="worldsSealedEventId" inputmode="numeric" value="<?= (int)$wh['sealedEventId'] ?>">
-                        </div>
-                    </div>
-                    <p class="meta">Po ustawieniu ID zapisz konfigurację, albo użyj osobnego przycisku presetu poniżej formularza.</p>
-                </div>
+                <?php if (!empty($wh['enabled'])): ?>
+                    <p class="meta" style="margin:12px 0;padding:10px 12px;border-radius:10px;background:rgba(212,160,23,.08);border:1px solid rgba(212,160,23,.2);">
+                        Hub Worlds ON · Core #<?= (int)$wh['coreEventId'] ?>
+                        · Infinity #<?= (int)$wh['infinityEventId'] ?>
+                        · Sealed #<?= (int)$wh['sealedEventId'] ?>
+                        · zmiana tylko przez przycisk <strong>jeden klik</strong> powyżej (bez ręcznych ID).
+                    </p>
+                <?php endif; ?>
 
                 <div class="slot-actions" style="margin-bottom:14px;">
                     <button type="button" class="secondary" id="addTournamentSlot">+ Dodaj turniej</button>
@@ -571,15 +582,6 @@ if (admin_is_logged_in()) {
                     <p class="meta" style="margin-top:12px;">Ostatnia zmiana: <strong><?= htmlspecialchars((string)$cfg['updatedAt'], ENT_QUOTES, 'UTF-8') ?></strong></p>
                 <?php endif; ?>
             </div>
-        </form>
-
-        <form method="post" class="card" style="margin-top:12px;" onsubmit="return confirm('Zastąpić listę turniejów presetem Worlds (3 sloty Core/Infinity/Sealed)?');">
-            <input type="hidden" name="csrf" value="<?= htmlspecialchars(admin_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
-            <input type="hidden" name="worldsCoreEventId" value="<?= (int)$wh['coreEventId'] ?>">
-            <input type="hidden" name="worldsInfinityEventId" value="<?= (int)$wh['infinityEventId'] ?>">
-            <input type="hidden" name="worldsSealedEventId" value="<?= (int)$wh['sealedEventId'] ?>">
-            <button type="submit" name="apply_worlds_preset" value="1" class="secondary">Zastosuj preset WORLDS (3 sloty)</button>
-            <p class="meta">Tworzy sloty Core #<?= (int)$wh['coreEventId'] ?>, Infinity #<?= (int)$wh['infinityEventId'] ?>, Sealed #<?= (int)$wh['sealedEventId'] ?> i włącza hub.</p>
         </form>
 
         <div class="card">

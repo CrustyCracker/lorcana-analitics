@@ -56,6 +56,18 @@ assert_true((int)$slot['swissRounds'] === 11, 'slot swiss default 11');
 $struct = lorcana_worlds_structure_copy();
 assert_true(count($struct['days']) === 3, 'structure 3 days');
 
+$defaults = lorcana_worlds_hub_defaults();
+assert_true((int)$defaults['coreEventId'] === 1294131, 'default core id');
+assert_true((int)$defaults['infinityEventId'] === 1294133, 'default infinity id');
+assert_true((int)$defaults['sealedEventId'] === 1298647, 'default sealed id');
+$officialSlots = lorcana_worlds_preset_slots(lorcana_normalize_worlds_hub([
+    'enabled' => true,
+    'coreEventId' => LORCANA_WORLDS_DEFAULT_CORE,
+    'infinityEventId' => LORCANA_WORLDS_DEFAULT_INFINITY,
+    'sealedEventId' => LORCANA_WORLDS_DEFAULT_SEALED,
+]));
+assert_true(count($officialSlots) === 3 && $officialSlots[0]['id'] === 't_worlds_core', 'one-click preset slots');
+
 $sampleDeck = [
     'id' => '7c53b783-1bf6-4d34-ac50-0e16501c6f74',
     'name' => "Schuyler D's Deck",
