@@ -105,12 +105,12 @@
             ptsWinLoss: basePtsForCalc + 3,
             ptsTieLoss: basePtsForCalc + 1,
             ptsDoubleWin: basePtsForCalc + 6,
-            ptsTripleTie: basePtsForCalc + 3,
+            ptsTripleTie: basePtsForCalc + matchesLeft, // all remaining IDs
             ptsWinDoubleTie: basePtsForCalc + 5,
             ptsWinTieLoss: basePtsForCalc + 4,
             ptsTwoWinLoss: basePtsForCalc + 6,
             ptsTwoWinTie: basePtsForCalc + 7,
-            ptsTripleWin: basePtsForCalc + 9,
+            ptsTripleWin: basePtsForCalc + (matchesLeft >= 3 ? matchesLeft * 3 : 9),
             projectedBubble: simProjectedBubble,
             scoped: Boolean(ctx.scoped),
             scopedPlayerCount: ctx.scopedPlayerCount || basePlayers.length,
@@ -566,20 +566,31 @@
             if (checkPlayerCut(targetId, targetBasePts + 1 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) tieLossSuccesses++;
             if (checkPlayerCut(targetId, targetBasePts + 6 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) doubleWinSuccesses++;
 
-            const tPts3Tie = targetBasePts + 3 + targetAutoAfter3;
-            const oPts3Tie = oppBasePts + 3 + oppAutoAfter3;
+            // All remaining matches as ID (+1 each). Formerly hardcoded +3, which
+            // falsely looked "safe" when matchesLeft was 4+ (e.g. Worlds R8/11).
+            const allIdBonus = matchesLeft;
+            const tPts3Tie = targetBasePts + allIdBonus;
+            const oPts3Tie = oppBasePts + allIdBonus;
             if (checkPlayerCut(targetId, tPts3Tie, targetOmwp, targetGwp, targetOgwp, corrOppId, oPts3Tie)) tripleTieSuccesses++;
             if (oppP && checkPlayerCut(opponentId, oPts3Tie, oppOmwp, oppGwp, oppOgwp, corrTargetId, tPts3Tie)) oppTripleTieSuccesses++;
 
-            const tPtsWin2Tie = targetBasePts + 5 + targetAutoAfter3;
-            const oPtsWin2Tie = oppBasePts + 5 + oppAutoAfter3;
-            if (checkPlayerCut(targetId, tPtsWin2Tie, targetOmwp, targetGwp, targetOgwp)) winDoubleTieSuccesses++;
-            if (oppP && checkPlayerCut(opponentId, oPtsWin2Tie, oppOmwp, oppGwp, oppOgwp)) oppWinDoubleTieSuccesses++;
+            // 3-match plan paths only make sense when exactly 3 matches remain.
+            // With 4+ left, keep win-out as +3*matchesLeft; other hybrids stay 3-match shaped
+            // but UI must not treat them as finishing the Swiss.
+            if (matchesLeft === 3) {
+                const tPtsWin2Tie = targetBasePts + 5 + targetAutoAfter3;
+                const oPtsWin2Tie = oppBasePts + 5 + oppAutoAfter3;
+                if (checkPlayerCut(targetId, tPtsWin2Tie, targetOmwp, targetGwp, targetOgwp)) winDoubleTieSuccesses++;
+                if (oppP && checkPlayerCut(opponentId, oPtsWin2Tie, oppOmwp, oppGwp, oppOgwp)) oppWinDoubleTieSuccesses++;
 
-            if (checkPlayerCut(targetId, targetBasePts + 4 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) winTieLossSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 6 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinLossSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 7 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinTieSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 9 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) tripleWinSuccesses++;
+                if (checkPlayerCut(targetId, targetBasePts + 4 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) winTieLossSuccesses++;
+                if (checkPlayerCut(targetId, targetBasePts + 6 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinLossSuccesses++;
+                if (checkPlayerCut(targetId, targetBasePts + 7 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinTieSuccesses++;
+                if (checkPlayerCut(targetId, targetBasePts + 9 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) tripleWinSuccesses++;
+            } else if (matchesLeft > 3) {
+                const maxPts = targetBasePts + matchesLeft * 3;
+                if (checkPlayerCut(targetId, maxPts, targetOmwp, targetGwp, targetOgwp)) tripleWinSuccesses++;
+            }
         }
 
         counters.tieSuccesses = tieSuccesses;

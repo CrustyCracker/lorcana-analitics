@@ -5408,7 +5408,28 @@ function renderDoubleTiePrompt(sim, targetPlayer, myOpponent, totalRounds) {
     panel.style.display = 'block';
     const oppName = escapeHtml(myOpponent?.name || "Twój rywal");
 
-    if (sim.matchesLeft >= 3) {
+    if (sim.matchesLeft > 3) {
+        const n = sim.matchesLeft;
+        if (titleEl) titleEl.innerText = `🤝 Plan do końca Swiss: ${n} meczów — czy same ID wystarczą?`;
+        if (sim.chanceTripleTie >= 90) {
+            badgeEl.className = 'verdict-badge verdict-yes';
+            badgeEl.innerText = `${n}× ID PEWNE (${sim.chanceTripleTie}%)`;
+            descEl.innerHTML = `🎉 <strong>PEWNY AWANS (${n}× ID):</strong> Remisy we <strong>wszystkich ${n} pozostałych</strong> meczach → <strong>${sim.ptsTripleTie} pkt</strong> (próg ok. <strong>${sim.projectedBubble} pkt</strong>), szansa <strong>${sim.chanceTripleTie}%</strong>.`;
+        } else if (sim.chanceTripleWin >= 40) {
+            badgeEl.className = 'verdict-badge verdict-no';
+            badgeEl.innerText = `SAME ID ZA MAŁO (${sim.chanceTripleTie}%)`;
+            descEl.innerHTML = `🛑 <strong>Zostało ${n} meczów Swiss</strong> (nie „3”). Same remisy dają tylko <strong>${sim.chanceTripleTie}%</strong> (→ <strong>${sim.ptsTripleTie} pkt</strong>, próg ok. <strong>${sim.projectedBubble}</strong>). Win-out wszystkich ${n}: <strong>${sim.chanceTripleWin}%</strong> (→ <strong>${sim.ptsTripleWin} pkt</strong>).`;
+        } else {
+            badgeEl.className = 'verdict-badge verdict-no';
+            badgeEl.innerText = `POZA ZASIĘGIEM (${sim.chanceTripleWin}%)`;
+            descEl.innerHTML = `🛑 <strong>BRAK SZANS NA CUT:</strong> Zostało <strong>${n}</strong> meczów. Nawet win-out (${sim.ptsTripleWin} pkt) daje tylko <strong>${sim.chanceTripleWin}%</strong> (próg ok. ${sim.projectedBubble} pkt).`;
+        }
+        if (myOpponent && oppNoteEl) {
+            oppNoteEl.innerHTML = `ℹ️ Szansa rywala (${oppName}) przy ${n}× ID: <strong>${sim.oppChanceTripleTie}%</strong>.`;
+        } else if (oppNoteEl) {
+            oppNoteEl.innerHTML = '';
+        }
+    } else if (sim.matchesLeft === 3) {
         if (titleEl) titleEl.innerText = "🤝 Plan na 3 mecze: Czy ID / 1x WIN + 2x ID dają mi Top Cut?";
 
         if (sim.chanceTripleTie >= 90) {
@@ -5529,7 +5550,23 @@ function renderMultiRoundScenarios(sim) {
     const getCardColor = (c) => c >= 80 ? '#2ecc71' : (c >= 50 ? '#f1c40f' : '#e74c3c');
     const getTag = (c) => c >= 85 ? 'Bezpieczny' : (c >= 50 ? 'Bubble' : 'Za mało');
 
-    const cards = sim.matchesLeft >= 3 ? [
+    const nLeft = sim.matchesLeft;
+    const cards = nLeft > 3 ? [
+        {
+            title: `${nLeft}× TIE (same ID)`,
+            chance: sim.chanceTripleTie,
+            pts: sim.ptsTripleTie,
+            color: getCardColor(sim.chanceTripleTie),
+            tag: getTag(sim.chanceTripleTie)
+        },
+        {
+            title: `${nLeft}× WIN (win-out)`,
+            chance: sim.chanceTripleWin,
+            pts: sim.ptsTripleWin,
+            color: getCardColor(sim.chanceTripleWin),
+            tag: getTag(sim.chanceTripleWin)
+        }
+    ] : nLeft === 3 ? [
         {
             title: '3x TIE (3x ID)',
             chance: sim.chanceTripleTie,
@@ -5877,7 +5914,33 @@ function updateRecommendationBanner(sim, myMatch, targetPlayer, myOpponent, acti
         return;
     }
 
-    if (sim.matchesLeft >= 3) {
+    if (sim.matchesLeft > 3) {
+        const n = sim.matchesLeft;
+        if (sim.chanceTripleTie >= 85 && sim.oppChanceTripleTie >= 85) {
+            banner.className = "recommendation-box rec-safe";
+            banner.innerHTML = `
+                🤝 <strong>PEWNY ${n}× ID:</strong> Do końca Swiss zostało <strong>${n}</strong> meczów.
+                Ty (<strong>${sim.chanceTripleTie}%</strong>) i ${oppName} (<strong>${sim.oppChanceTripleTie}%</strong>) wchodzicie przy remisach we wszystkich pozostałych.
+            `;
+            return;
+        }
+        if (sim.chanceTripleWin >= 40) {
+            banner.className = "recommendation-box rec-danger";
+            banner.innerHTML = `
+                🛑 <strong>ZOSTAŁO ${n} MECZÓW SWISS</strong> (Worlds = 11, nie faza Infinity „4”).
+                Same ID → tylko <strong>${sim.chanceTripleTie}%</strong> (${sim.ptsTripleTie} pkt, próg ~${sim.projectedBubble}).
+                Win-out wszystkich ${n}: <strong>${sim.chanceTripleWin}%</strong> (${sim.ptsTripleWin} pkt).
+            `;
+            return;
+        }
+        banner.className = "recommendation-box rec-danger";
+        banner.innerHTML = `
+            🛑 <strong>POZA ZASIĘGIEM:</strong> ${n} meczów do końca Swiss — nawet win-out (${sim.ptsTripleWin} pkt) daje <strong>${sim.chanceTripleWin}%</strong>.
+        `;
+        return;
+    }
+
+    if (sim.matchesLeft === 3) {
         if (sim.chanceTripleTie >= 85 && sim.oppChanceTripleTie >= 85) {
             banner.className = "recommendation-box rec-safe";
             banner.innerHTML = `

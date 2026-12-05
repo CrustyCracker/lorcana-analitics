@@ -543,41 +543,58 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
     $activeRoundNumber = 0;
     $totalRounds = 0;
     $eligibleRounds = [];
+    // Worlds: 3 SWISS phases (3+4+4) + RANKED_SINGLE_ELIMINATION Top 8.
+    // Old code used max(count(phase.rounds)) → 4 during Infinity while Swiss is 11.
+    $swissPhaseRoundSum = 0;
 
     if (isset($eventData['tournament_phases'])) {
         foreach ($eventData['tournament_phases'] as $phase) {
-            if (isset($phase['rounds']) && is_array($phase['rounds'])) {
-                $totalRounds = max($totalRounds, count($phase['rounds']));
+            if (!is_array($phase)) {
+                continue;
+            }
+            $roundType = strtoupper((string)($phase['round_type'] ?? ''));
+            $declared = (int)($phase['number_of_rounds'] ?? 0);
+            $roundsArr = isset($phase['rounds']) && is_array($phase['rounds']) ? $phase['rounds'] : [];
+            if ($roundType === 'SWISS') {
+                $swissPhaseRoundSum += $declared > 0 ? $declared : count($roundsArr);
+            } elseif ($roundType === '' && count($roundsArr) > 0) {
+                // Legacy payloads without round_type: count concrete rounds only.
+                $swissPhaseRoundSum += count($roundsArr);
+            }
+            // RANKED_SINGLE_ELIMINATION / playoffs: never add to Swiss totalRounds.
 
-                foreach ($phase['rounds'] as $round) {
-                    $rNum = (int)($round['round_number'] ?? 0);
+            foreach ($roundsArr as $round) {
+                if (!is_array($round)) {
+                    continue;
+                }
+                $rNum = (int)($round['round_number'] ?? 0);
 
-                    if (($round['standings_status'] ?? '') === 'GENERATED') {
-                        if ($rNum > $standingsRoundNumber) {
-                            $standingsRoundId = $round['id'];
-                            $standingsRoundNumber = $rNum;
-                        }
+                if (($round['standings_status'] ?? '') === 'GENERATED') {
+                    if ($rNum > $standingsRoundNumber) {
+                        $standingsRoundId = $round['id'];
+                        $standingsRoundNumber = $rNum;
                     }
+                }
 
-                    $status = strtoupper($round['status'] ?? '');
-                    $pStatus = strtoupper($round['pairings_status'] ?? '');
+                $status = strtoupper($round['status'] ?? '');
+                $pStatus = strtoupper($round['pairings_status'] ?? '');
 
-                    if ($pStatus === 'GENERATED' || in_array($status, ['IN_PROGRESS', 'COMPLETE', 'FINISHED'])) {
-                        if ($rNum >= $activeRoundNumber) {
-                            $pairingsRoundId = $round['id'];
-                            $activeRoundNumber = $rNum;
-                        }
-                        if ($rNum > 0) {
-                            $eligibleRounds[$rNum] = [
-                                'id' => $round['id'],
-                                'round_number' => $rNum,
-                                'status' => $status
-                            ];
-                        }
+                if ($pStatus === 'GENERATED' || in_array($status, ['IN_PROGRESS', 'COMPLETE', 'FINISHED'], true)) {
+                    if ($rNum >= $activeRoundNumber) {
+                        $pairingsRoundId = $round['id'];
+                        $activeRoundNumber = $rNum;
+                    }
+                    if ($rNum > 0) {
+                        $eligibleRounds[$rNum] = [
+                            'id' => $round['id'],
+                            'round_number' => $rNum,
+                            'status' => $status
+                        ];
                     }
                 }
             }
         }
+        $totalRounds = $swissPhaseRoundSum;
     }
 
     if ($totalRounds === 0 && $playerCount > 0) {
