@@ -318,6 +318,7 @@ function applyTournamentSelection(tournament, { track = true, clearLocalCut = fa
     if (track) startTracking();
     renderPrizeGoalsPanel();
     syncPrizeChipsLegends();
+    scheduleWorldsHubRefresh();
 }
 
 function renderTournamentSwitcher() {
@@ -1370,7 +1371,7 @@ async function computeStrategyForPlayerAsync(player, mode = getActiveTournamentM
     const isCompleted = Boolean(latestData.isCompleted || latestData.displayStatus === 'complete');
     const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && !isCompleted);
 
-    const pairingsList = extractPairingsList(latestData.pairings);
+    const pairingsList = getActivePairingsList(latestData);
     const standingsMap = buildStandingsMap(rawStandings);
     const targetPlayer = rawStandings.find((p) => String(p.player?.id || p.id) === String(playerId))
         || player;
@@ -1388,7 +1389,15 @@ async function computeStrategyForPlayerAsync(player, mode = getActiveTournamentM
         const liveBubbleIdx = Math.min(cutSize - 1, cachedLiveStandings.length - 1);
         bubbleScore = cachedLiveStandings[liveBubbleIdx]?.livePoints ?? bubbleScore;
     }
-    const projectedFinalBubble = Math.ceil((bubbleScore / Math.max(1, activeRound)) * totalRounds);
+    const projectedFinalBubble = projectEndOfSwissCutBubble({
+        liveBubble: bubbleScore,
+        activeRound,
+        totalRounds,
+        standingsRound: latestData.standingsRound || 0,
+        liveInProgress: isLiveRoundInProgress,
+        liveMatchesTotal: pairingsList.length,
+        liveMatchesComplete: countCompletedPairings(pairingsList)
+    });
 
     const ctx = prepareTieSimulationContext(
         targetPlayer, myOpponent, rawStandings, pairingsList, standingsMap,
@@ -1585,6 +1594,43 @@ function getEffectiveTotalRounds(data) {
         if (Number.isFinite(sr) && sr >= 1) return sr;
     }
     return apiRounds;
+}
+
+function countCompletedPairings(pairingsList) {
+    if (!Array.isArray(pairingsList) || pairingsList.length === 0) return 0;
+    let n = 0;
+    for (const m of pairingsList) {
+        const status = String(m?.status || m?.state || '').toUpperCase();
+        const done = status === 'COMPLETE' || status === 'FINISHED' || status === 'COMPLETED'
+            || m?.winning_player != null
+            || m?.match_is_intentional_draw
+            || m?.match_is_unintentional_draw;
+        if (done) n++;
+    }
+    return n;
+}
+
+/**
+ * Próg Koniec = projected cut line when Swiss ends, not the current-round bubble.
+ * In-progress rounds must not use activeRound as the completed-round divisor
+ * (that collapses projected == current while the live bubble has not moved yet).
+ */
+function projectEndOfSwissCutBubble(opts = {}) {
+    const liveBubble = Math.max(0, Number(opts.liveBubble) || 0);
+    const totalRounds = Math.max(1, Number(opts.totalRounds) || 1);
+    const activeRound = Math.max(0, Number(opts.activeRound) || 0);
+    const standingsRound = Math.max(0, Number(opts.standingsRound) || 0);
+    const liveInProgress = Boolean(opts.liveInProgress);
+    const liveTotal = Math.max(0, Number(opts.liveMatchesTotal) || 0);
+    const liveDone = Math.max(0, Number(opts.liveMatchesComplete) || 0);
+
+    let completed = liveInProgress ? standingsRound : Math.min(activeRound, totalRounds);
+    if (liveInProgress && liveTotal > 0) {
+        completed = standingsRound + Math.min(1, liveDone / liveTotal);
+    }
+    if (completed <= 0) return liveBubble;
+    if (totalRounds <= completed) return liveBubble;
+    return Math.ceil((liveBubble / completed) * totalRounds);
 }
 
 function syncRoundsOverrideUi(data) {
@@ -2258,11 +2304,17 @@ function worldsHubEnabled() {
     );
 }
 
+/** Public hub is only for the currently selected WORLDS slot — not MAIN1 / custom / Melee. */
+function shouldShowWorldsHub() {
+    if (!worldsHubEnabled()) return false;
+    return getActiveTournamentMode() === 'WORLDS';
+}
+
 function scheduleWorldsHubRefresh() {
     if (typeof document === 'undefined') return;
     const host = document.getElementById('worldsHub');
     if (!host) return;
-    if (!worldsHubEnabled()) {
+    if (!shouldShowWorldsHub()) {
         host.hidden = true;
         return;
     }
@@ -2272,7 +2324,7 @@ function scheduleWorldsHubRefresh() {
 
 async function refreshWorldsHub(force = false) {
     const host = document.getElementById('worldsHub');
-    if (!host || !worldsHubEnabled()) {
+    if (!host || !shouldShowWorldsHub()) {
         if (host) host.hidden = true;
         return;
     }
@@ -4809,11 +4861,15 @@ function processStandings(data, opts = {}) {
         ? liveStandings.filter(p => p.livePoints >= currentBubbleScore).length 
         : cutSize;
 
-    let projectedFinalBubble = 0;
-    if (activeRound > 0) {
-        let pointsPerRound = currentBubbleScore / Math.max(1, activeRound);
-        projectedFinalBubble = Math.ceil(pointsPerRound * totalRounds);
-    }
+    const projectedFinalBubble = projectEndOfSwissCutBubble({
+        liveBubble: currentBubbleScore,
+        activeRound,
+        totalRounds,
+        standingsRound,
+        liveInProgress: isLiveRoundInProgress,
+        liveMatchesTotal: pairingsList.length,
+        liveMatchesComplete: countCompletedPairings(pairingsList)
+    });
 
     setElText('bubbleScore', currentBubbleScore);
     setElText('projectedBubbleScore', projectedFinalBubble);
@@ -5319,10 +5375,9 @@ function recalculateTieForSelectedPlayerNow() {
     const isCompleted = Boolean(latestData.isCompleted || latestData.displayStatus === 'complete');
     const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && !isCompleted);
 
-    const rawPairingsList = extractPairingsList(latestData.pairings);
+    const pairingsList = getActivePairingsList(latestData);
     const standingsMap = buildStandingsMap(rawStandings);
     const standings = rawStandings;
-    const pairingsList = rawPairingsList;
 
     const targetPlayer = standings.find(p => String(p.player?.id || p.id) === String(currentSelectedPlayerId));
     if (!targetPlayer) return;
@@ -5351,7 +5406,15 @@ function recalculateTieForSelectedPlayerNow() {
         const liveBubbleIdx = Math.min(cutSize - 1, cachedLiveStandings.length - 1);
         bubbleScore = cachedLiveStandings[liveBubbleIdx]?.livePoints ?? bubbleScore;
     }
-    const projectedFinalBubble = Math.ceil((bubbleScore / Math.max(1, activeRound)) * totalRounds);
+    const projectedFinalBubble = projectEndOfSwissCutBubble({
+        liveBubble: bubbleScore,
+        activeRound,
+        totalRounds,
+        standingsRound: latestData.standingsRound || 0,
+        liveInProgress: isLiveRoundInProgress,
+        liveMatchesTotal: pairingsList.length,
+        liveMatchesComplete: countCompletedPairings(pairingsList)
+    });
 
     const selectedIdAtStart = String(currentSelectedPlayerId);
     showTieSimLoadingBanner();
@@ -5408,63 +5471,13 @@ function renderDoubleTiePrompt(sim, targetPlayer, myOpponent, totalRounds) {
     panel.style.display = 'block';
     const oppName = escapeHtml(myOpponent?.name || "Twój rywal");
 
-    if (sim.matchesLeft > 3) {
-        const n = sim.matchesLeft;
-        if (titleEl) titleEl.innerText = `🤝 Plan do końca Swiss: ${n} meczów — czy same ID wystarczą?`;
-        if (sim.chanceTripleTie >= 90) {
-            badgeEl.className = 'verdict-badge verdict-yes';
-            badgeEl.innerText = `${n}× ID PEWNE (${sim.chanceTripleTie}%)`;
-            descEl.innerHTML = `🎉 <strong>PEWNY AWANS (${n}× ID):</strong> Remisy we <strong>wszystkich ${n} pozostałych</strong> meczach → <strong>${sim.ptsTripleTie} pkt</strong> (próg ok. <strong>${sim.projectedBubble} pkt</strong>), szansa <strong>${sim.chanceTripleTie}%</strong>.`;
-        } else if (sim.chanceTripleWin >= 40) {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `SAME ID ZA MAŁO (${sim.chanceTripleTie}%)`;
-            descEl.innerHTML = `🛑 <strong>Zostało ${n} meczów Swiss</strong> (nie „3”). Same remisy dają tylko <strong>${sim.chanceTripleTie}%</strong> (→ <strong>${sim.ptsTripleTie} pkt</strong>, próg ok. <strong>${sim.projectedBubble}</strong>). Win-out wszystkich ${n}: <strong>${sim.chanceTripleWin}%</strong> (→ <strong>${sim.ptsTripleWin} pkt</strong>).`;
-        } else {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `POZA ZASIĘGIEM (${sim.chanceTripleWin}%)`;
-            descEl.innerHTML = `🛑 <strong>BRAK SZANS NA CUT:</strong> Zostało <strong>${n}</strong> meczów. Nawet win-out (${sim.ptsTripleWin} pkt) daje tylko <strong>${sim.chanceTripleWin}%</strong> (próg ok. ${sim.projectedBubble} pkt).`;
+    if (sim.matchesLeft >= 2) {
+        const rest = sim.matchesLeft - 2;
+        if (titleEl) {
+            titleEl.innerText = rest > 0
+                ? `🤝 Plan na następne 2 gry (zostało ${sim.matchesLeft} meczów Swiss)`
+                : "🤝 Czy 2 remisy z rzędu (2x ID) dają mi Top Cut?";
         }
-        if (myOpponent && oppNoteEl) {
-            oppNoteEl.innerHTML = `ℹ️ Szansa rywala (${oppName}) przy ${n}× ID: <strong>${sim.oppChanceTripleTie}%</strong>.`;
-        } else if (oppNoteEl) {
-            oppNoteEl.innerHTML = '';
-        }
-    } else if (sim.matchesLeft === 3) {
-        if (titleEl) titleEl.innerText = "🤝 Plan na 3 mecze: Czy ID / 1x WIN + 2x ID dają mi Top Cut?";
-
-        if (sim.chanceTripleTie >= 90) {
-            badgeEl.className = 'verdict-badge verdict-yes';
-            badgeEl.innerText = `3x ID PEWNE (${sim.chanceTripleTie}%)`;
-            descEl.innerHTML = `🎉 <strong>PEWNY AWANS (3x ID):</strong> Nawet 3 remisy z rzędu dadzą Ci łącznie <strong>${sim.ptsTripleTie} pkt</strong> (próg Cutu: ok. <strong>${sim.projectedBubble} pkt</strong>), co oznacza <strong>${sim.chanceTripleTie}%</strong> szans na awans!`;
-        } else if (sim.chanceWinDoubleTie >= 80) {
-            badgeEl.className = 'verdict-badge verdict-yes';
-            badgeEl.innerText = `1x W + 2x ID (${sim.chanceWinDoubleTie}%)`;
-            descEl.innerHTML = `🎯 <strong>OPTYMALNA ŚCIEŻKA (1x WIN + 2x TIE):</strong> 3 remisy to za mało (${sim.chanceTripleTie}%), ale wystarczy <strong>1 wygrana i 2 remisy</strong> (łącznie <strong>${sim.ptsWinDoubleTie} pkt</strong>), aby mieć aż <strong>${sim.chanceWinDoubleTie}%</strong> szans na Top Cut!`;
-        } else if (sim.chanceTwoWinLoss >= 75) {
-            badgeEl.className = 'verdict-badge verdict-maybe';
-            badgeEl.innerText = `2x W + 1x L (${sim.chanceTwoWinLoss}%)`;
-            descEl.innerHTML = `⚡ <strong>DOBRE TIEBREAKERY PRACUJĄ NA CIEBIE:</strong> Bilans <strong>2-1 (2x WIN + 1x LOSS = ${sim.ptsTwoWinLoss} pkt)</strong> daje Ci aż <strong>${sim.chanceTwoWinLoss}%</strong> szans na Top Cut dzięki wysokiemu OMWP. Z kolei 2x WIN + 1x ID daje <strong>${sim.chanceTwoWinTie}%</strong>.`;
-        } else if (sim.chanceTwoWinTie >= 75) {
-            badgeEl.className = 'verdict-badge verdict-bubble';
-            badgeEl.innerText = `WYMAGA 2x W + 1x ID (${sim.chanceTwoWinTie}%)`;
-            descEl.innerHTML = `⚠️ <strong>UWAGA NA NISKIE OMWP (SUBMARINE):</strong> Sam bilans 2-1 (${sim.ptsTwoWinLoss} pkt) daje tylko <strong>${sim.chanceTwoWinLoss}%</strong> szans przez słabsze tiebreakery. Aby pewnie wejść do Top Cutu bez oglądania się na OMWP, celuj w <strong>2x WIN + 1x TIE (${sim.ptsTwoWinTie} pkt, ${sim.chanceTwoWinTie}%)</strong>!`;
-        } else if (sim.chanceTripleWin >= 40) {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `TYLKO 3x WIN (${sim.chanceTripleWin}%)`;
-            descEl.innerHTML = `🛑 <strong>KONIECZNY KOMPLET 3 ZWYCIĘSTW:</strong> Każda strata punktów zamyka drogę do Cutu (2x W + 1x T daje tylko ${sim.chanceTwoWinTie}%). Musisz wygrać wszystkie 3 pozostałe mecze (<strong>${sim.ptsTripleWin} pkt</strong> -> <strong>${sim.chanceTripleWin}%</strong> szans).`;
-        } else {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `POZA ZASIĘGIEM (${sim.chanceTripleWin}%)`;
-            descEl.innerHTML = `🛑 <strong>BRAK SZANS NA CUT:</strong> Nawet komplet 3 zwycięstw z rzędu (${sim.ptsTripleWin} pkt) daje tylko <strong>${sim.chanceTripleWin}%</strong> szans (próg: ok. ${sim.projectedBubble} pkt).`;
-        }
-
-        if (myOpponent && oppNoteEl) {
-            oppNoteEl.innerHTML = `ℹ️ Szansa rywala (${oppName}) przy 1x WIN + 2x TIE: <strong>${sim.oppChanceWinDoubleTie}%</strong> (przy 3x TIE: <strong>${sim.oppChanceTripleTie}%</strong>).`;
-        } else if (oppNoteEl) {
-            oppNoteEl.innerHTML = '';
-        }
-    } else if (sim.matchesLeft === 2) {
-        if (titleEl) titleEl.innerText = "🤝 Czy 2 remisy z rzędu (2x ID) dają mi Top Cut?";
         
         if (sim.chanceDoubleTie >= 90) {
             badgeEl.className = 'verdict-badge verdict-yes';
@@ -5482,6 +5495,9 @@ function renderDoubleTiePrompt(sim, targetPlayer, myOpponent, totalRounds) {
             badgeEl.className = 'verdict-badge verdict-no';
             badgeEl.innerText = `NIE (${sim.chanceDoubleTie}%)`;
             descEl.innerHTML = `🛑 <strong>2 REMISY TO ZA MAŁO:</strong> Dwa remisy z rzędu dają tylko <strong>${sim.chanceDoubleTie}%</strong> szans. Kończysz z ${sim.ptsDoubleTie} pkt, podczas gdy próg odcięcia wyniesie ok. ${sim.projectedBubble} pkt. <strong>Musisz wygrać co najmniej jeden mecz</strong> (1x WIN + 1x TIE daje Ci <strong>${sim.chanceWinTie}%</strong> szans).`;
+        }
+        if (rest > 0 && descEl) {
+            descEl.innerHTML += ` Horyzont strategii to <strong>następne 2 gry</strong>; pozostałe ${rest} ${rest === 1 ? 'mecz' : 'mecze'} Swiss dolicza Monte Carlo do progu końca Swiss (~${sim.projectedBubble} pkt).`;
         }
 
         if (myOpponent && oppNoteEl) {
@@ -5550,59 +5566,7 @@ function renderMultiRoundScenarios(sim) {
     const getCardColor = (c) => c >= 80 ? '#2ecc71' : (c >= 50 ? '#f1c40f' : '#e74c3c');
     const getTag = (c) => c >= 85 ? 'Bezpieczny' : (c >= 50 ? 'Bubble' : 'Za mało');
 
-    const nLeft = sim.matchesLeft;
-    const cards = nLeft > 3 ? [
-        {
-            title: `${nLeft}× TIE (same ID)`,
-            chance: sim.chanceTripleTie,
-            pts: sim.ptsTripleTie,
-            color: getCardColor(sim.chanceTripleTie),
-            tag: getTag(sim.chanceTripleTie)
-        },
-        {
-            title: `${nLeft}× WIN (win-out)`,
-            chance: sim.chanceTripleWin,
-            pts: sim.ptsTripleWin,
-            color: getCardColor(sim.chanceTripleWin),
-            tag: getTag(sim.chanceTripleWin)
-        }
-    ] : nLeft === 3 ? [
-        {
-            title: '3x TIE (3x ID)',
-            chance: sim.chanceTripleTie,
-            pts: sim.ptsTripleTie,
-            color: getCardColor(sim.chanceTripleTie),
-            tag: getTag(sim.chanceTripleTie)
-        },
-        {
-            title: '1x WIN + 2x TIE',
-            chance: sim.chanceWinDoubleTie,
-            pts: sim.ptsWinDoubleTie,
-            color: getCardColor(sim.chanceWinDoubleTie),
-            tag: getTag(sim.chanceWinDoubleTie)
-        },
-        {
-            title: '2x WIN + 1x LOSS',
-            chance: sim.chanceTwoWinLoss,
-            pts: sim.ptsTwoWinLoss,
-            color: getCardColor(sim.chanceTwoWinLoss),
-            tag: getTag(sim.chanceTwoWinLoss)
-        },
-        {
-            title: '2x WIN + 1x TIE',
-            chance: sim.chanceTwoWinTie,
-            pts: sim.ptsTwoWinTie,
-            color: getCardColor(sim.chanceTwoWinTie),
-            tag: getTag(sim.chanceTwoWinTie)
-        },
-        {
-            title: '3x WIN (Komplet)',
-            chance: sim.chanceTripleWin,
-            pts: sim.ptsTripleWin,
-            color: getCardColor(sim.chanceTripleWin),
-            tag: getTag(sim.chanceTripleWin)
-        }
-    ] : [
+    const cards = [
         {
             title: '2x TIE (Remisy z rzędu)',
             chance: sim.chanceDoubleTie,
@@ -5914,79 +5878,7 @@ function updateRecommendationBanner(sim, myMatch, targetPlayer, myOpponent, acti
         return;
     }
 
-    if (sim.matchesLeft > 3) {
-        const n = sim.matchesLeft;
-        if (sim.chanceTripleTie >= 85 && sim.oppChanceTripleTie >= 85) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `
-                🤝 <strong>PEWNY ${n}× ID:</strong> Do końca Swiss zostało <strong>${n}</strong> meczów.
-                Ty (<strong>${sim.chanceTripleTie}%</strong>) i ${oppName} (<strong>${sim.oppChanceTripleTie}%</strong>) wchodzicie przy remisach we wszystkich pozostałych.
-            `;
-            return;
-        }
-        if (sim.chanceTripleWin >= 40) {
-            banner.className = "recommendation-box rec-danger";
-            banner.innerHTML = `
-                🛑 <strong>ZOSTAŁO ${n} MECZÓW SWISS</strong> (Worlds = 11, nie faza Infinity „4”).
-                Same ID → tylko <strong>${sim.chanceTripleTie}%</strong> (${sim.ptsTripleTie} pkt, próg ~${sim.projectedBubble}).
-                Win-out wszystkich ${n}: <strong>${sim.chanceTripleWin}%</strong> (${sim.ptsTripleWin} pkt).
-            `;
-            return;
-        }
-        banner.className = "recommendation-box rec-danger";
-        banner.innerHTML = `
-            🛑 <strong>POZA ZASIĘGIEM:</strong> ${n} meczów do końca Swiss — nawet win-out (${sim.ptsTripleWin} pkt) daje <strong>${sim.chanceTripleWin}%</strong>.
-        `;
-        return;
-    }
-
-    if (sim.matchesLeft === 3) {
-        if (sim.chanceTripleTie >= 85 && sim.oppChanceTripleTie >= 85) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `
-                🤝 <strong>POTRÓJNY ZŁOTY REMIS (PEWNY 3x ID):</strong> Do końca fazy Swiss pozostały ${sim.matchesLeft} mecze. 
-                Zarówno Ty (<strong>${sim.chanceTripleTie}%</strong>), jak i ${oppName} (<strong>${sim.oppChanceTripleTie}%</strong>) wchodzicie do Top Cut przy 3 remisach z rzędu!
-            `;
-            return;
-        }
-        if (sim.chanceWinDoubleTie >= 80) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `
-                🎯 <strong>PLAN NA 3 RUNDY: WYSTARCZY 1x WIN + 2x ID (${sim.chanceWinDoubleTie}%):</strong> 3 remisy dają tylko <strong>${sim.chanceTripleTie}%</strong>, 
-                ale wygranie 1 meczu i wzięcie 2 remisów (${sim.ptsWinDoubleTie} pkt) gwarantuje Ci bezpieczny awans do Top Cutu!
-            `;
-            return;
-        }
-        if (sim.chanceTwoWinLoss >= 75) {
-            banner.className = "recommendation-box rec-risk";
-            banner.innerHTML = `
-                ⚡ <strong>CELUJ W 2x WIN + 1x LOSS (${sim.chanceTwoWinLoss}%):</strong> Dzięki świetnym tiebreakerom (OMWP) bilans 2-1 w ostatnich 3 rundach (${sim.ptsTwoWinLoss} pkt) daje Ci aż <strong>${sim.chanceTwoWinLoss}%</strong> szans na Cut!
-            `;
-            return;
-        }
-        if (sim.chanceTwoWinTie >= 75) {
-            banner.className = "recommendation-box rec-warning";
-            banner.innerHTML = `
-                ⚠️ <strong>NISKIE OMWP – CELUJ W 2x WIN + 1x ID (${sim.chanceTwoWinTie}%):</strong> Przy bilansie 2-1 (${sim.ptsTwoWinLoss} pkt) Twoje OMWP daje tylko <strong>${sim.chanceTwoWinLoss}%</strong> szans. 
-                Potrzebujesz 2 zwycięstw i 1 remisu (${sim.ptsTwoWinTie} pkt), aby bezpiecznie przeskoczyć próg bubble!
-            `;
-            return;
-        }
-        if (sim.chanceTripleWin >= 40) {
-            banner.className = "recommendation-box rec-danger";
-            banner.innerHTML = `
-                🛑 <strong>MUST WIN OUT (3x WIN = ${sim.chanceTripleWin}%):</strong> Nie masz już marginesu błędu – musisz wygrać wszystkie 3 pozostałe mecze (${sim.ptsTripleWin} pkt), aby wejść do Top Cutu.
-            `;
-            return;
-        }
-        banner.className = "recommendation-box rec-danger";
-        banner.innerHTML = `
-            🛑 <strong>POZA ZASIĘGIEM TOP CUTU:</strong> Nawet komplet 3 zwycięstw z rzędu (${sim.ptsTripleWin} pkt) daje zaledwie <strong>${sim.chanceTripleWin}%</strong> szans na awans.
-        `;
-        return;
-    }
-
-    if (sim.matchesLeft === 2) {
+    if (sim.matchesLeft >= 2) {
         if (sim.chanceDoubleTie >= 85 && sim.oppChanceDoubleTie >= 85) {
             banner.className = "recommendation-box rec-safe";
             banner.innerHTML = `
@@ -6101,23 +5993,7 @@ function derivePlayerStrategy(sim, inCut) {
         };
     }
 
-    if (sim.matchesLeft >= 3) {
-        if (sim.chanceTripleTie >= 90) {
-            return { ptsNeededText: "3x TIE (+3)", strategyText: `Pewny 3x ID (${sim.chanceTripleTie}%)`, rowClass: "safe" };
-        } else if (sim.chanceWinDoubleTie >= 80) {
-            return { ptsNeededText: "1x W + 2x T (+5)", strategyText: `1x W + 2x ID (${sim.chanceWinDoubleTie}%)`, rowClass: "safe" };
-        } else if (sim.chanceTwoWinLoss >= 75) {
-            return { ptsNeededText: "2x W + 1x L (+6)", strategyText: `Wystarczy 2x W (${sim.chanceTwoWinLoss}%)`, rowClass: "bubble" };
-        } else if (sim.chanceTwoWinTie >= 75) {
-            return { ptsNeededText: "2x W + 1x T (+7)", strategyText: `Wymaga 2x W + ID (${sim.chanceTwoWinTie}%)`, rowClass: "bubble" };
-        } else if (sim.chanceTripleWin >= 40) {
-            return { ptsNeededText: "3x WIN (+9)", strategyText: `Musi wygrać 3x (${sim.chanceTripleWin}%)`, rowClass: "bubble" };
-        } else {
-            return { ptsNeededText: "3x WIN", strategyText: "Minimalne szanse", rowClass: "dead" };
-        }
-    }
-
-    if (sim.matchesLeft === 2) {
+    if (sim.matchesLeft >= 2) {
         if (sim.chanceDoubleTie >= 90) {
             return { ptsNeededText: "2x TIE (+2)", strategyText: `Pewny 2x ID (${sim.chanceDoubleTie}%)`, rowClass: "safe" };
         } else if (sim.chanceDoubleTie >= 75) {
@@ -6172,12 +6048,7 @@ function getCutStatusCategory(player, sim, cutSize) {
     if (sim.matchesLeft === 0) {
         return inCut ? 'cut' : 'dead';
     }
-    if (sim.matchesLeft >= 3) {
-        if (sim.chanceTripleTie >= 75 || sim.chanceWinDoubleTie >= 75) return 'cut';
-        if (sim.chanceTwoWinLoss >= 40 || sim.chanceTwoWinTie >= 40 || sim.chanceTripleWin >= 40) return 'bubble';
-        return 'dead';
-    }
-    if (sim.matchesLeft === 2) {
+    if (sim.matchesLeft >= 2) {
         if (sim.chanceDoubleTie >= 75 || sim.chanceWinTie >= 75) return 'cut';
         if (sim.chanceDoubleWin >= 40 || sim.chanceWin >= 40) return 'bubble';
         return 'dead';
@@ -6210,24 +6081,7 @@ function getCutStatusBadge(player, sim, inCut, cutSize, matchesLeft) {
             : `<span class="cut-badge badge-eliminated" title="Poza strefą Cut">💀 ODPADA</span>`;
     }
 
-    if (matchesLeft >= 3) {
-        if (sim.chanceTripleTie >= 90) {
-            return `<span class="cut-badge badge-locked" title="Pewny awans nawet po 3 remisach (${sim.chanceTripleTie}%)">🔒 LOCKED</span>`;
-        } else if (sim.chanceTripleTie >= 75 || sim.chanceWinDoubleTie >= 80) {
-            return `<span class="cut-badge badge-safe-id" title="1x WIN + 2x ID daje ${sim.chanceWinDoubleTie}% awansu">🤝 SAFE ID</span>`;
-        } else if (sim.chanceTwoWinLoss >= 75 || sim.chanceTwoWinTie >= 75) {
-            return `<span class="cut-badge badge-win-in" title="2 wygrane dają bezpieczny awans (${sim.chanceTwoWinTie}%)">🎯 WIN & IN</span>`;
-        } else if (sim.chanceTripleWin >= 40) {
-            if (sim.chanceTwoWinTie < 45) {
-                return `<span class="cut-badge badge-must-win" title="Konieczny komplet 3 zwycięstw (${sim.chanceTripleWin}%)">⚠️ MUST WIN OUT</span>`;
-            }
-            return `<span class="cut-badge badge-bubble" title="Strefa Bubble - szanse zależne od OMWP (${sim.chanceTripleWin}%)">🟡 BUBBLE</span>`;
-        } else {
-            return `<span class="cut-badge badge-eliminated" title="Minimalne szanse na awans">💀 ELIMINATED</span>`;
-        }
-    }
-    
-    if (matchesLeft === 2) {
+    if (matchesLeft >= 2) {
         if (sim.chanceDoubleTie >= 90) {
             return `<span class="cut-badge badge-locked" title="Pewny awans nawet po 2 remisach (${sim.chanceDoubleTie}%)">🔒 LOCKED</span>`;
         } else if (sim.chanceDoubleTie >= 75) {
@@ -8663,6 +8517,8 @@ if (typeof module !== 'undefined' && module.exports) {
         getDefaultTotalRounds,
         getApiTotalRounds,
         getEffectiveTotalRounds,
+        projectEndOfSwissCutBubble,
+        countCompletedPairings,
         getFormatSwissRoundsForActiveMode,
         buildPrizeEvalOpts,
         getPlayerHistoricalMatches,
@@ -8718,6 +8574,8 @@ if (typeof module !== 'undefined' && module.exports) {
         rebuildTieGoalPicker,
         refreshModeDependentTieUi,
         shouldShowSoftEucPanel,
+        shouldShowWorldsHub,
+        worldsHubEnabled,
         getActiveTournamentSource,
         syncTieGoalPickerUi,
         applyTieGoalToCutUi,
