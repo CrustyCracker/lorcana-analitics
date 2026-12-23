@@ -723,14 +723,7 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
     if ($standingsRoundNumber > 0) {
         try {
             require_once __DIR__ . '/opponent_history.php';
-            // Przy pierwszym wczytaniu turnieju ktoś czeka na odpowiedź, więc starsze rundy dociągamy później.
-            $fetchRound = is_file(lorcana_cache_file($eventId))
-                ? function ($roundId) use ($authToken, $allowLocalSslFallback) {
-                    $data = lorcana_fetch_all_paginated_matches((int)$roundId, $authToken, $allowLocalSslFallback);
-                    return $data ? lorcana_slim_matches_list($data['results'] ?? $data) : null;
-                }
-                : null;
-            $history = lorcana_update_opponent_history($eventId, $eligibleRounds, $standingsRoundNumber, $roundsMatches, $fetchRound);
+            $history = lorcana_update_opponent_history($eventId, $eligibleRounds, $standingsRoundNumber, $roundsMatches);
             if ($history) {
                 $payload['opponentHistory'] = ['rounds' => $history];
             }
@@ -742,7 +735,12 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
     // Strip residual bloat + harvest compact ink pairings onto standings rows.
     $payload = lorcana_slim_event_payload($payload);
 
-    return ['ok' => true, 'payload' => $payload];
+    return [
+        'ok' => true,
+        'payload' => $payload,
+        'historyRounds' => $eligibleRounds,
+        'historyThrough' => $standingsRoundNumber,
+    ];
 }
 
 /**
@@ -811,6 +809,26 @@ function lorcana_refresh_event_cache($eventId, $options = []) {
         lorcana_mark_event_refreshed($eventId);
         lorcana_set_last_event_id($eventId);
         lorcana_prune_old_caches();
+
+        // Starsze rundy dociągamy dopiero po zapisie świeżych danych i tylko w tle (runda na DLC to ok. 15 s).
+        // Trafią do danych przy następnym odświeżeniu.
+        if (empty($options['blocking']) && !empty($built['historyThrough'])) {
+            try {
+                require_once __DIR__ . '/opponent_history.php';
+                lorcana_update_opponent_history(
+                    $eventId,
+                    $built['historyRounds'],
+                    $built['historyThrough'],
+                    [],
+                    function ($roundId) use ($authToken, $allowLocalSslFallback) {
+                        $data = lorcana_fetch_all_paginated_matches((int)$roundId, $authToken, $allowLocalSslFallback);
+                        return $data ? lorcana_slim_matches_list($data['results'] ?? $data) : null;
+                    }
+                );
+            } catch (\Throwable $e) {
+                error_log('lorcana opponent history: ' . $e->getMessage());
+            }
+        }
 
         return ['ok' => true, 'skipped' => false, 'payload' => $payload];
     } finally {
