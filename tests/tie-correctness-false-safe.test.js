@@ -210,10 +210,11 @@ describe('Can I Tie correctness — no false-safe TIE', () => {
             400
         );
 
-        // Before the ghost fix this returned 100. Safe banner threshold is 85/90 —
-        // staying under 70 keeps the UI out of "PEWNY ID" territory for this trap.
+        // Before the ghost fix this returned 100. Safe banner threshold is 85/90.
+        // Rachunek: po remisie target odpada, gdy wygra co najmniej 4 z 6 pair-downów (4 topowych jest zawsze
+        // wyżej), czyli zostaje z szansą P(Bin(6; 0,46) <= 3) = 74,5%.
         assert.ok(
-            sim.chanceTie < 70,
+            sim.chanceTie > 60 && sim.chanceTie < 84,
             `Scoped pair-down field must not overstate TIE (got ${sim.chanceTie}%; was 100% pre-fix)`
         );
     });

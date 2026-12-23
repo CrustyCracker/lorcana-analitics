@@ -55,25 +55,25 @@ Każdy mecz w fazie Swiss przyznaje punkty według reguły:
 ### OMWP (Opponent Match Win Percentage)
 Główny wskaźnik pomocniczy rozstrzygający remisy punktowe. Określa siłę przeciwników, z którymi mierzył się dany gracz.
 
-#### Zasada "Floor 33.33%" (Dolny Limit)
-Zgodnie z oficjalnymi zasadami turniejowymi, procent wygranych żadnego przeciwnika nie może spaść poniżej **33.33% (0.3333)**. Oznacza to, że rywal, który przegrał wszystkie mecze (0-4) lub wycofał się z turnieju (drop), jest wliczany jako $0.3333$, a nie $0.0000$. Chroni to gracza przed drastyczną karą za wylosowanie słabszego przeciwnika w pierwszych rundach.
+#### Zasada "Floor 33%" (Dolny Limit)
+Zgodnie z oficjalnymi zasadami turniejowymi, procent wygranych żadnego przeciwnika nie może spaść poniżej **33% (0.33)**. Oznacza to, że rywal, który przegrał wszystkie mecze (0-4) lub wycofał się z turnieju (drop), jest wliczany jako $0.33$, a nie $0.0000$. Chroni to gracza przed drastyczną karą za wylosowanie słabszego przeciwnika w pierwszych rundach.
 
 Wzór na wskaźnik meczowy przeciwnika $i$:
-$$MWP_i = \max\left(0.3333, \frac{\text{Punkty Meczu Rywala}_i}{3 \times \text{Liczba Rozegranych Rund}}\right)$$
+$$MWP_i = \max\left(0.33, \frac{\text{Punkty Meczu Rywala}_i}{3 \times \text{Liczba Rozegranych Rund}}\right)$$
 
 Wzór na OMWP gracza:
 $$OMWP = \frac{1}{K} \sum_{i=1}^{K} MWP_i$$
 *(gdzie $K$ to liczba unikalnych przeciwników, z którymi gracz grał).*
 
 ### GWP (Game Win Percentage)
-Drugi tiebreaker, stosowany przy równych punktach i identycznym OMWP. Określa stosunek wygranych pojedynczych partii (gier) w meczach (np. wygrana meczu wynikiem 2-0 daje 100% GWP, a 2-1 daje 66.7% GWP). Tutaj również stosuje się minimalny próg $33.33\%$.
+Drugi tiebreaker, stosowany przy równych punktach i identycznym OMWP. Określa stosunek wygranych pojedynczych partii (gier) w meczach (np. wygrana meczu wynikiem 2-0 daje 100% GWP, a 2-1 daje 66.7% GWP). Tutaj również stosuje się minimalny próg $33\%$.
 
 ### OGWP (Opponent Game Win Percentage)
 Trzeci tiebreaker, stosowany gdy gracze mają identyczne punkty meczowe, identyczny OMWP oraz identyczny GWP. Określa średnią ze wskaźników Game Win Percentage (GWP) wszystkich przeciwników danego gracza:
 
-$$OGWP = \frac{1}{K} \sum_{i=1}^{K} \max\left(0.3333, GWP_{opp, i}\right)$$
+$$OGWP = \frac{1}{K} \sum_{i=1}^{K} \max\left(0.33, GWP_{opp, i}\right)$$
 
-Wskaźnik ten mierzy, jak trudne i zacięte gry toczyli Twoi rywale. Każdy rywal jest uwzględniany z minimalnym progiem ochronnym $33.33\%$. Choć decyduje o awansie rzadziej niż punkty i OMWP, na turniejach z setkami graczy (np. oficjalne turnieje Lorcana Challenge) różnice ułamków procenta w OGW% potrafią przesądzić o wejściu do Top 8 lub Top 64!
+Wskaźnik ten mierzy, jak trudne i zacięte gry toczyli Twoi rywale. Każdy rywal jest uwzględniany z minimalnym progiem ochronnym $33\%$. Choć decyduje o awansie rzadziej niż punkty i OMWP, na turniejach z setkami graczy (np. oficjalne turnieje Lorcana Challenge) różnice ułamków procenta w OGW% potrafią przesądzić o wejściu do Top 8 lub Top 64!
 
 ### Tryby Cutu: Hard Cut vs Soft Cut
 System pozwala wybrać regułę awansu do fazy pucharowej:
@@ -149,7 +149,7 @@ Najczęstszym błędem prostych kalkulatorów jest założenie, że OMWP jest st
 - W każdej kolejnej rundzie gracz otrzymuje nowego rywala, który wnosi swoje MWP do średniej.
 
 Nasz algorytm modeluje to za pomocą ważenia historycznego:
-$$MWP_{opp, r} = \max\left(0.3333, \frac{\text{punkty rywala w symulacji}}{3 \times \text{totalRounds}}\right)$$
+$$MWP_{opp, r} = \max\left(0.33, \frac{\text{punkty rywala w symulacji}}{3 \times \text{rundy rozegrane przez rywala}}\right)$$
 $$\text{finalOmwp} = \frac{(\text{baseOmwp} \times \text{baseWeight}) + \sum MWP_{opp}}{\text{baseWeight} + \text{nowi rywale}}$$
 *(gdzie $\text{baseWeight} = \max(1, \text{currentRound} - 1)$).*
 
@@ -308,11 +308,11 @@ Kliknięcie w pole tiebreakerów w dowolnej tabeli lub przycisk **„🔍 Inspek
   - `2. GW %` (Game Win %) – Twój bezpośredni procent wygranych pojedynczych gier (np. 2-0 vs 2-1).
   - `3. OGW %` (Opponent Game Win %) – średni procent wygranych pojedynczych gier wszystkich Twoich rywali.
 - **Tabela historii rywali**: Lista wszystkich przeciwników ze wszystkich rund turnieju wraz ze szczegółami:
-  - **Rywal MW%**: wskaźnik meczowy przeciwnika (z uwzględnieniem zasady Floor 33.33%).
+  - **Rywal MW%**: wskaźnik meczowy przeciwnika (z uwzględnieniem zasady Floor 33%).
   - **Rywal GW%**: wskaźnik wygranych partii przeciwnika (źródło Twojego wskaźnika OGW%).
   - **Wpływ na OMW%**:
     - 🚀 **Podbija tiebreaker**: Rywal ma wysoki bilans i ciągnie Twoje OMWP w górę.
-    - 🛡️ **Floor 33.33%**: Rywal ma słaby bilans, ale chroni Cię oficjalny dolny limit turniejowy.
+    - 🛡️ **Podłoga 33%**: Rywal ma słaby bilans, ale chroni Cię oficjalny dolny limit turniejowy.
     - 📉 **Obniża tiebreaker**: Rywal wygrał mniej meczów niż wynosi Twoja średnia.
   - **Status stołów na żywo**: Wyświetla, czy Twój były rywal wciąż gra mecz w bieżącej rundzie (np. `⚔️ Stół #4 (W grze)`).
 - **Prognoza Min/Max OMWP**: Pokazuje, jak zmieni się Twoje OMWP, jeśli wszyscy Twoi byli rywale wygrają swoje trwające mecze vs jeśli wszyscy przegrają.

@@ -442,6 +442,7 @@ function lorcana_prune_old_caches($maxFiles = 25, $maxAgeSeconds = 3600) {
             if (preg_match('/cache_(\d+)\.json$/', $oldCache, $m)) {
                 @unlink(lorcana_cache_meta_file((int)$m[1]));
                 @unlink(lorcana_inks_cache_file((int)$m[1]));
+                @unlink(LORCANA_CACHE_ROOT . '/cache_' . (int)$m[1] . '.history.json');
             }
         }
     }

@@ -719,6 +719,26 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
         'roundsMatches' => $roundsMatches
     ];
 
+    // Rywale ze wszystkich rund do dokładnego OMW%. To dodatek: błąd tutaj nie może zatrzymać odświeżania.
+    if ($standingsRoundNumber > 0) {
+        try {
+            require_once __DIR__ . '/opponent_history.php';
+            // Przy pierwszym wczytaniu turnieju ktoś czeka na odpowiedź, więc starsze rundy dociągamy później.
+            $fetchRound = is_file(lorcana_cache_file($eventId))
+                ? function ($roundId) use ($authToken, $allowLocalSslFallback) {
+                    $data = lorcana_fetch_all_paginated_matches((int)$roundId, $authToken, $allowLocalSslFallback);
+                    return $data ? lorcana_slim_matches_list($data['results'] ?? $data) : null;
+                }
+                : null;
+            $history = lorcana_update_opponent_history($eventId, $eligibleRounds, $standingsRoundNumber, $roundsMatches, $fetchRound);
+            if ($history) {
+                $payload['opponentHistory'] = ['rounds' => $history];
+            }
+        } catch (\Throwable $e) {
+            error_log('lorcana opponent history: ' . $e->getMessage());
+        }
+    }
+
     // Strip residual bloat + harvest compact ink pairings onto standings rows.
     $payload = lorcana_slim_event_payload($payload);
 

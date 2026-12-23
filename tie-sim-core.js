@@ -9,11 +9,78 @@
     var EXACT_MAX_MATCHES_HYBRID = 10;
     var EXACT_MAX_MATCHES_STRICT = 12;
 
-    var MATCH_OUTCOMES = [
-        { key: 'draw', p1: 1, p2: 1, ghostPts: 1, weight: 0.08 },
-        { key: 'p1', p1: 3, p2: 0, ghostPts: 3, weight: 0.46 },
-        { key: 'p2', p1: 0, p2: 3, ghostPts: 0, weight: 0.46 }
-    ];
+    /** Zwykły remis z czasu; reszta dzieli się po równo między graczy. */
+    var P_DRAW = 0.08;
+    /**
+     * Umówiony remis (ID) w ostatniej rundzie, gdy obu graczom się opłaca.
+     * R15 dwóch DLC (Londyn i grudzień 2026): remisem skończyło się 25 z 30 takich stołów, a z pozostałych stołów czołówki żaden.
+     */
+    var P_ID = 0.82;
+    /** Zapas, przy którym gracze uznają cel za pewny (oczekiwana liczba osób przed nimi × 1,3 < miejsca). */
+    var SURE_MARGIN = 1.3;
+    /** Play Hub liczy MW% z podłogą 0,33 (nie 1/3): zgodne z 1633/1633 wierszami każdej rundy DLC London. */
+    var MW_FLOOR = 0.33;
+
+    function matchOutcomes(idProb) {
+        const draw = P_DRAW + (Number(idProb) || 0) * (1 - P_DRAW);
+        return [
+            { key: 'draw', p1: 1, p2: 1, ghostPts: 1, weight: draw },
+            { key: 'p1', p1: 3, p2: 0, ghostPts: 3, weight: (1 - draw) / 2 },
+            { key: 'p2', p1: 0, p2: 3, ghostPts: 0, weight: (1 - draw) / 2 }
+        ];
+    }
+
+    function matchWinPct(points, played) {
+        return Math.max(MW_FLOOR, played > 0 ? points / (3 * played) : 0);
+    }
+
+    /** Ilu graczy ma >= x punktów (sortedDesc malejąco). */
+    function countAtLeast(sortedDesc, x) {
+        let lo = 0;
+        let hi = sortedDesc.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (sortedDesc[mid] >= x) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    }
+
+    /** Oczekiwana liczba rywali przed graczem kończącym Swiss z x pkt, gdy pozostali grają o W/L. */
+    function expectedAhead(sortedDesc, x, rule, ownPts, drew, aheadOffset) {
+        const ge = (v) => countAtLeast(sortedDesc, v);
+        const share = (p) => {
+            let v = p > x ? 1 : (p > x - 3 ? 0.5 : 0);
+            if (rule === 'hard') v += (p === x ? 0.25 : 0) + (p === x - 3 ? 0.25 : 0);
+            return v;
+        };
+        let n = ge(x + 1) + 0.5 * (ge(x - 2) - ge(x + 1));
+        if (rule === 'hard') n += 0.25 * (ge(x) - ge(x + 1)) + 0.25 * (ge(x - 3) - ge(x - 2));
+        // Sam gracz nie jest swoim rywalem; po ID para też kończy z x pkt, a nie z wygraną.
+        n -= share(ownPts) * (drew ? 2 : 1);
+        if (drew && rule === 'hard') n += 0.5;
+        return n + (aheadOffset || 0);
+    }
+
+    /** Czy graczowi z pts opłaca się ID w ostatniej rundzie przy którymś z celów [{ size, rule }]. */
+    function wantsDraw(sortedDesc, pts, goals, aheadOffset) {
+        let settled = false;
+        let chasing = false;
+        for (let i = 0; i < goals.length; i++) {
+            const g = goals[i];
+            const after = (gain) => expectedAhead(sortedDesc, pts + gain, g.rule, pts, gain === 1, aheadOffset);
+            const lossSafe = after(0) * SURE_MARGIN < g.size;
+            if (lossSafe) { settled = true; continue; }
+            if (after(1) < g.size) return true;
+            if (after(3) * SURE_MARGIN < g.size) chasing = true;
+        }
+        return settled && !chasing;
+    }
+
+    function idProbability(sortedDesc, ptsA, ptsB, goals, aheadOffset) {
+        if (!goals || !goals.length) return 0;
+        return wantsDraw(sortedDesc, ptsA, goals, aheadOffset)
+            && (ptsA === ptsB || wantsDraw(sortedDesc, ptsB, goals, aheadOffset)) ? P_ID : 0;
+    }
 
     function getAdaptiveSimCount(playerCount) {
         const n = Number(playerCount) || 0;
@@ -120,202 +187,158 @@
         }, extra || {});
     }
 
-    function makeCheckPlayerCut(simBoard, fixedAheadCount, cutSize, cutRule) {
-        return function checkPlayerCut(playerId, simPoints, simOmwp, simGwp, simOgwp, correlatedOppId, correlatedOppPts) {
-            let playersAhead = fixedAheadCount;
-            for (let i = 0; i < simBoard.length; i++) {
-                const p = simBoard[i];
-                if (p.id === playerId) continue;
-                const pPts = (correlatedOppId && p.id === correlatedOppId && correlatedOppPts !== undefined)
-                    ? correlatedOppPts
-                    : p.points;
-                if (pPts > simPoints) {
-                    playersAhead++;
-                } else if (pPts === simPoints) {
-                    if (p.finalOmwp > simOmwp) {
-                        playersAhead++;
-                    } else if (p.finalOmwp === simOmwp) {
-                        if ((p.gwp || 0) > (simGwp || 0)) {
-                            playersAhead++;
-                        } else if ((p.gwp || 0) === (simGwp || 0)) {
-                            if ((p.ogwp || 0) > (simOgwp || 0)) {
-                                playersAhead++;
-                            }
-                        }
-                    }
+    /** Stan tabeli po znanych już wynikach bieżącej rundy. */
+    function createBoard(ctx) {
+        const deltas = new Map(ctx.fixedMatchDeltas || []);
+        const currentOpp = new Map(ctx.completedRoundOpponents || []);
+        const baseRounds = Math.max(1, ctx.baseRounds != null ? ctx.baseRounds : ctx.totalRounds - ctx.matchesLeft);
+        const simBoard = (ctx.basePlayers || []).map(p => {
+            const opp = currentOpp.get(p.id);
+            const opponents = p.opponents ? p.opponents.slice() : [];
+            if (opp) opponents.push(opp);
+            return {
+                id: p.id,
+                name: p.name,
+                points: p.points + (deltas.get(p.id) || 0),
+                played: p.played != null ? p.played : baseRounds,
+                active: p.active !== false,
+                gwp: p.gwp,
+                ogwp: p.ogwp,
+                // Rywale spoza symulowanego zakresu albo (bez historii) całe dotychczasowe OMW%.
+                extSum: p.extSum != null ? p.extSum : p.baseOmwp * baseRounds,
+                extN: p.extN != null ? p.extN : baseRounds,
+                opponents: opponents,
+                omw: null
+            };
+        });
+        const boardMap = new Map();
+        for (let i = 0; i < simBoard.length; i++) boardMap.set(simBoard[i].id, simBoard[i]);
+        return { simBoard, boardMap };
+    }
+
+    /**
+     * Sprawdza miejsce targetu ('t') albo jego rywala ('o') przy zadanych punktach obu.
+     * OMW% liczone jest z końcowych punktów rywali, więc zależy też od wyniku tego meczu.
+     */
+    function makeCheckPlayerCut(ctx, simBoard, boardMap) {
+        const targetP = boardMap.get(ctx.targetId);
+        const oppP = ctx.opponentId ? boardMap.get(ctx.opponentId) : null;
+        const fixedAheadCount = Number(ctx.fixedAheadCount) || 0;
+        const cutSize = ctx.cutSize;
+        const soft = (ctx.cutRule || 'hard') !== 'hard';
+
+        function omwOf(p, tPts, oPts) {
+            if (!p.omw) {
+                const c = { sum: p.extSum, n: p.extN + p.opponents.length, t: 0, o: 0 };
+                for (let i = 0; i < p.opponents.length; i++) {
+                    const q = boardMap.get(p.opponents[i]);
+                    if (!q) c.sum += MW_FLOOR;
+                    else if (q === targetP) c.t++;
+                    else if (q === oppP) c.o++;
+                    else c.sum += matchWinPct(q.points, q.played);
                 }
+                p.omw = c;
             }
-            const rank = playersAhead + 1;
-            if (cutRule === 'hard') {
-                return rank <= cutSize;
-            }
-            const sortedPoints = [];
+            const c = p.omw;
+            let sum = c.sum;
+            if (c.t) sum += c.t * matchWinPct(tPts, targetP.played);
+            if (c.o) sum += c.o * matchWinPct(oPts, oppP.played);
+            return c.n > 0 ? sum / c.n : 0;
+        }
+
+        return function checkPlayerCut(who, targetPts, oppPts) {
+            const me = who === 'o' ? oppP : targetP;
+            if (!me) return false;
+            const tPts = targetPts != null ? targetPts : targetP.points;
+            const oPts = oppPts != null ? oppPts : (oppP ? oppP.points : 0);
+            const myPts = who === 'o' ? oPts : tPts;
+            let myOmw = null;
+            let ahead = fixedAheadCount;
             for (let i = 0; i < simBoard.length; i++) {
                 const p = simBoard[i];
-                if (p.id === playerId) continue;
-                const pPts = (correlatedOppId && p.id === correlatedOppId && correlatedOppPts !== undefined)
-                    ? correlatedOppPts
-                    : p.points;
-                sortedPoints.push(pPts);
+                if (p === me) continue;
+                const pts = p === targetP ? tPts : (p === oppP ? oPts : p.points);
+                if (pts > myPts) { ahead++; continue; }
+                if (soft || pts < myPts) continue;
+                if (myOmw === null) myOmw = omwOf(me, tPts, oPts);
+                const diff = omwOf(p, tPts, oPts) - myOmw;
+                if (diff > 1e-9) { ahead++; continue; }
+                if (diff < -1e-9) continue;
+                const gw = (p.gwp || 0) - (me.gwp || 0);
+                if (gw > 0 || (gw === 0 && (p.ogwp || 0) > (me.ogwp || 0))) ahead++;
             }
-            for (let i = 0; i < fixedAheadCount; i++) {
-                sortedPoints.push(simPoints + 99);
-            }
-            sortedPoints.push(simPoints);
-            sortedPoints.sort((a, b) => b - a);
-            const softBubbleIdx = Math.min(cutSize - 1, sortedPoints.length - 1);
-            return simPoints >= sortedPoints[softBubbleIdx];
+            return ahead < cutSize;
         };
     }
 
-    function applyOmwp(simBoard, boardMap, totalRounds, matchesLeft) {
-        const baseWeight = Math.max(1, totalRounds - matchesLeft);
-        for (let i = 0; i < simBoard.length; i++) {
-            const p = simBoard[i];
-            let oppMwpSum = 0;
-            for (let oi = 0; oi < p.opponents.length; oi++) {
-                const opp = boardMap.get(p.opponents[oi]);
-                if (opp) {
-                    oppMwpSum += Math.max(0.3333, opp.points / (totalRounds * 3));
-                } else {
-                    oppMwpSum += 0.3333;
-                }
-            }
-            p.finalOmwp = ((p.baseOmwp * baseWeight) + oppMwpSum) / (baseWeight + p.opponents.length);
-        }
+    function addBubble(ctx, simBoard, counters, weight) {
+        const pts = simBoard.map(p => p.points).sort((a, b) => b - a);
+        const idx = Math.min(Math.max(0, ctx.cutSize - 1 - (Number(ctx.fixedAheadCount) || 0)), pts.length - 1);
+        counters.simBubbleSum += (pts[idx] || 0) * weight;
     }
 
     function scoreLastRoundScenarios(ctx, simBoard, boardMap, counters, weight) {
-        const targetId = ctx.targetId;
-        const opponentId = ctx.opponentId || null;
-        const cutSize = ctx.cutSize;
-        const cutRule = ctx.cutRule || 'hard';
-        const fixedAheadCount = Number(ctx.fixedAheadCount) || 0;
-        const isCurrentMatchFinished = Boolean(ctx.isCurrentMatchFinished);
-        const targetBasePts = ctx.targetBasePts;
-        const oppBasePts = ctx.oppBasePts || 0;
-        const matchesLeft = ctx.matchesLeft;
-
-        const checkPlayerCut = makeCheckPlayerCut(simBoard, fixedAheadCount, cutSize, cutRule);
-
-        const sortedEndPts = simBoard.map(p => p.points).sort((a, b) => b - a);
-        const bubbleIdx = Math.min(Math.max(0, cutSize - 1 - fixedAheadCount), sortedEndPts.length - 1);
-        counters.simBubbleSum += (sortedEndPts[bubbleIdx] || 0) * weight;
+        const check = makeCheckPlayerCut(ctx, simBoard, boardMap);
+        const t = ctx.targetBasePts;
+        const o = ctx.oppBasePts || 0;
+        // Wynik rywala jest odwrotnością naszego tylko wtedy, gdy ten mecz jeszcze trwa.
+        const opp = (pts) => (!ctx.isCurrentMatchFinished && ctx.opponentId ? pts : null);
+        addBubble(ctx, simBoard, counters, weight);
         counters.weightSum += weight;
+        if (check('t', t + 1, opp(o + 1))) counters.tieSuccesses += weight;
+        if (check('o', t + 1, o + 1)) counters.oppTieSuccesses += weight;
+        if (check('t', t + 3, opp(o))) counters.winSuccesses += weight;
+        if (check('t', t, opp(o + 3))) counters.lossSuccesses += weight;
+    }
 
-        const targetP = boardMap.get(targetId);
-        const oppP = opponentId ? boardMap.get(opponentId) : null;
-        const targetOmwp = targetP?.finalOmwp || 0.5;
-        const oppOmwp = oppP?.finalOmwp || 0.5;
-        const targetGwp = targetP?.gwp || 0.33;
-        const oppGwp = oppP?.gwp || 0.33;
-        const targetOgwp = targetP?.ogwp || 0.33;
-        const oppOgwp = oppP?.ogwp || 0.33;
-
-        const corrOppId = (!isCurrentMatchFinished && opponentId) ? opponentId : null;
-        const corrTargetId = (!isCurrentMatchFinished && opponentId) ? targetId : null;
-
-        // matchesLeft===1 → no auto-after future rounds
-        const tPtsTie = targetBasePts + 1;
-        const oPtsTie = oppBasePts + 1;
-        if (checkPlayerCut(targetId, tPtsTie, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsTie)) {
-            counters.tieSuccesses += weight;
+    function applyMatchOutcome(boardMap, m, outcome) {
+        const p1 = boardMap.get(m.id1);
+        if (!p1) return;
+        if (m.ghost || m.id2 == null) {
+            p1.points += outcome.ghostPts;
+            return;
         }
-        if (oppP && checkPlayerCut(opponentId, oPtsTie, oppOmwp, oppGwp, oppOgwp, corrTargetId, tPtsTie)) {
-            counters.oppTieSuccesses += weight;
-        }
+        const p2 = boardMap.get(m.id2);
+        if (!p2) return;
+        p1.points += outcome.p1;
+        p2.points += outcome.p2;
+        p1.opponents.push(p2.id);
+        p2.opponents.push(p1.id);
+    }
 
-        const tPtsWin = targetBasePts + 3;
-        const oPtsWhenTargetWins = oppBasePts + 0;
-        if (checkPlayerCut(targetId, tPtsWin, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsWhenTargetWins)) {
-            counters.winSuccesses += weight;
+    function matchOutcomesFor(m) {
+        // Forced outcomes collapse to a single weight-1 branch.
+        if (m.ghost || m.id2 == null) {
+            if (typeof m.forcedPts === 'number') {
+                return [{ key: 'forced', p1: 0, p2: 0, ghostPts: m.forcedPts, weight: 1 }];
+            }
+        } else if (typeof m.forcedPts1 === 'number' || typeof m.forcedPts2 === 'number') {
+            return [{
+                key: 'forced',
+                p1: Number(m.forcedPts1) || 0,
+                p2: Number(m.forcedPts2) || 0,
+                ghostPts: 0,
+                weight: 1
+            }];
         }
+        return matchOutcomes(m.idProb);
+    }
 
-        const tPtsLoss = targetBasePts + 0;
-        const oPtsWhenTargetLoses = oppBasePts + 3;
-        if (checkPlayerCut(targetId, tPtsLoss, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsWhenTargetLoses)) {
-            counters.lossSuccesses += weight;
+    function rollOutcome(outcomes) {
+        let roll = Math.random();
+        for (let i = 0; i < outcomes.length - 1; i++) {
+            roll -= outcomes[i].weight;
+            if (roll < 0) return outcomes[i];
         }
-
-        // Multi-round paths unused when matchesLeft===1 — keep zeros for API parity.
-        void matchesLeft;
+        return outcomes[outcomes.length - 1];
     }
 
     /**
      * Exhaustive weighted enumeration of unfinished last-round matches.
      */
     function executeExactTieSimulation(ctx) {
-        const fixedMatchDeltas = new Map(ctx.fixedMatchDeltas || []);
-        const completedRoundOpponents = new Map(ctx.completedRoundOpponents || []);
         const liveUnfinishedMatches = ctx.liveUnfinishedMatches || [];
-        const basePlayers = ctx.basePlayers || [];
-        const totalRounds = ctx.totalRounds;
-        const matchesLeft = ctx.matchesLeft;
         const counters = emptyScenarioCounters();
-
-        function buildBaseBoard() {
-            const simBoard = basePlayers.map(p => {
-                const completedOpp = completedRoundOpponents.get(p.id);
-                return {
-                    id: p.id,
-                    name: p.name,
-                    points: p.points + (fixedMatchDeltas.get(p.id) || 0),
-                    baseOmwp: p.baseOmwp,
-                    gwp: p.gwp,
-                    ogwp: p.ogwp,
-                    opponents: completedOpp ? [completedOpp] : []
-                };
-            });
-            const boardMap = new Map();
-            for (let i = 0; i < simBoard.length; i++) {
-                boardMap.set(simBoard[i].id, simBoard[i]);
-            }
-            return { simBoard, boardMap };
-        }
-
-        function applyMatchOutcome(boardMap, m, outcome) {
-            const p1 = boardMap.get(m.id1);
-            if (!p1) return;
-            if (m.ghost || m.id2 == null) {
-                if (typeof m.forcedPts === 'number') {
-                    p1.points += m.forcedPts;
-                } else {
-                    p1.points += outcome.ghostPts;
-                }
-                return;
-            }
-            const p2 = boardMap.get(m.id2);
-            if (!p2) return;
-            if (typeof m.forcedPts1 === 'number' || typeof m.forcedPts2 === 'number') {
-                p1.points += Number(m.forcedPts1) || 0;
-                p2.points += Number(m.forcedPts2) || 0;
-            } else {
-                p1.points += outcome.p1;
-                p2.points += outcome.p2;
-            }
-            p1.opponents.push(p2.id);
-            p2.opponents.push(p1.id);
-        }
-
-        function matchOutcomesFor(m) {
-            // Forced outcomes collapse to a single weight-1 branch.
-            if (m.ghost || m.id2 == null) {
-                if (typeof m.forcedPts === 'number') {
-                    return [{ key: 'forced', p1: 0, p2: 0, ghostPts: m.forcedPts, weight: 1 }];
-                }
-                return MATCH_OUTCOMES;
-            }
-            if (typeof m.forcedPts1 === 'number' || typeof m.forcedPts2 === 'number') {
-                return [{
-                    key: 'forced',
-                    p1: Number(m.forcedPts1) || 0,
-                    p2: Number(m.forcedPts2) || 0,
-                    ghostPts: 0,
-                    weight: 1
-                }];
-            }
-            return MATCH_OUTCOMES;
-        }
 
         const choices = new Array(liveUnfinishedMatches.length);
         let exactCombinations = 0;
@@ -323,11 +346,10 @@
             if (weight === 0) return;
             if (matchIdx >= liveUnfinishedMatches.length) {
                 exactCombinations++;
-                const built = buildBaseBoard();
+                const built = createBoard(ctx);
                 for (let i = 0; i < choices.length; i++) {
                     applyMatchOutcome(built.boardMap, liveUnfinishedMatches[i], choices[i]);
                 }
-                applyOmwp(built.simBoard, built.boardMap, totalRounds, matchesLeft);
                 scoreLastRoundScenarios(ctx, built.simBoard, built.boardMap, counters, weight);
                 return;
             }
@@ -340,8 +362,7 @@
         };
 
         if (liveUnfinishedMatches.length === 0) {
-            const { simBoard, boardMap } = buildBaseBoard();
-            applyOmwp(simBoard, boardMap, totalRounds, matchesLeft);
+            const { simBoard, boardMap } = createBoard(ctx);
             scoreLastRoundScenarios(ctx, simBoard, boardMap, counters, 1);
             exactCombinations = 1;
         } else {
@@ -362,256 +383,95 @@
      */
     function executeMonteCarloTieSimulation(ctx) {
         const SIM_COUNT = Math.max(20, Number(ctx.simCount) || 100);
-        const targetId = ctx.targetId;
-        const opponentId = ctx.opponentId || null;
-        const cutSize = ctx.cutSize;
-        const cutRule = ctx.cutRule || 'hard';
-        const currentRound = ctx.currentRound;
-        const totalRounds = ctx.totalRounds;
-        const projectedFinalBubble = ctx.projectedFinalBubble;
-        const matchesLeft = ctx.matchesLeft;
-        const isCurrentMatchFinished = Boolean(ctx.isCurrentMatchFinished);
-        const targetBasePts = ctx.targetBasePts;
-        const oppBasePts = ctx.oppBasePts || 0;
+        const { cutSize, currentRound, totalRounds, matchesLeft } = ctx;
+        const t = ctx.targetBasePts;
+        const o = ctx.oppBasePts || 0;
+        const openPair = !ctx.isCurrentMatchFinished && ctx.opponentId;
         const fixedAheadCount = Number(ctx.fixedAheadCount) || 0;
-        const basePlayers = ctx.basePlayers || [];
-
-        const fixedMatchDeltas = new Map(ctx.fixedMatchDeltas || []);
-        const completedRoundOpponents = new Map(ctx.completedRoundOpponents || []);
-        const liveUnfinishedMatches = ctx.liveUnfinishedMatches || [];
-
+        const idGoals = ctx.idGoals || [{ size: cutSize, rule: ctx.cutRule || 'hard' }];
+        const unfinished = (ctx.liveUnfinishedMatches || []).map(m => ({ m, outcomes: matchOutcomesFor(m) }));
+        const plain = matchOutcomes(0);
+        const agreed = matchOutcomes(P_ID);
         const counters = emptyScenarioCounters();
-        let tieSuccesses = 0;
-        let oppTieSuccesses = 0;
-        let winSuccesses = 0;
-        let lossSuccesses = 0;
-        let doubleTieSuccesses = 0;
-        let oppDoubleTieSuccesses = 0;
-        let winTieSuccesses = 0;
-        let winLossSuccesses = 0;
-        let tieLossSuccesses = 0;
-        let doubleWinSuccesses = 0;
-        let tripleTieSuccesses = 0;
-        let oppTripleTieSuccesses = 0;
-        let winDoubleTieSuccesses = 0;
-        let oppWinDoubleTieSuccesses = 0;
-        let winTieLossSuccesses = 0;
-        let twoWinLossSuccesses = 0;
-        let twoWinTieSuccesses = 0;
-        let tripleWinSuccesses = 0;
-        let simBubbleSum = 0;
-
-        const rollSingleMatchPts = () => {
-            const r = Math.random();
-            if (r < 0.08) return 1;
-            if (r < 0.54) return 3;
-            return 0;
-        };
+        const rollPts = () => rollOutcome(plain).ghostPts;
 
         for (let simIdx = 0; simIdx < SIM_COUNT; simIdx++) {
-            const simBoard = basePlayers.map(p => {
-                const completedOpp = completedRoundOpponents.get(p.id);
-                return {
-                    id: p.id,
-                    name: p.name,
-                    points: p.points + (fixedMatchDeltas.get(p.id) || 0),
-                    baseOmwp: p.baseOmwp,
-                    gwp: p.gwp,
-                    ogwp: p.ogwp,
-                    opponents: completedOpp ? [completedOpp] : []
-                };
-            });
-
-            const boardMap = new Map();
-            for (let i = 0; i < simBoard.length; i++) {
-                boardMap.set(simBoard[i].id, simBoard[i]);
+            const { simBoard, boardMap } = createBoard(ctx);
+            for (let i = 0; i < unfinished.length; i++) {
+                applyMatchOutcome(boardMap, unfinished[i].m, rollOutcome(unfinished[i].outcomes));
             }
 
-            for (let ui = 0; ui < liveUnfinishedMatches.length; ui++) {
-                const m = liveUnfinishedMatches[ui];
-                const p1 = boardMap.get(m.id1);
-                if (!p1) continue;
-
-                if (m.ghost || m.id2 == null) {
-                    if (typeof m.forcedPts === 'number') {
-                        p1.points += m.forcedPts;
-                    } else {
-                        const roll = Math.random();
-                        if (roll < 0.08) p1.points += 1;
-                        else if (roll < 0.54) p1.points += 3;
-                    }
-                    continue;
-                }
-
-                const p2 = boardMap.get(m.id2);
-                if (!p2) continue;
-
-                if (typeof m.forcedPts1 === 'number' || typeof m.forcedPts2 === 'number') {
-                    p1.points += Number(m.forcedPts1) || 0;
-                    p2.points += Number(m.forcedPts2) || 0;
-                } else {
-                    const roll = Math.random();
-                    if (roll < 0.08) {
-                        p1.points += 1;
-                        p2.points += 1;
-                    } else if (roll < 0.54) {
-                        p1.points += 3;
-                    } else {
-                        p2.points += 3;
-                    }
-                }
-                p1.opponents.push(p2.id);
-                p2.opponents.push(p1.id);
-            }
-
+            // Kto zrezygnował, nie gra dalej, ale zostaje w tabeli.
+            const field = currentRound < totalRounds ? simBoard.filter(p => p.active) : [];
             for (let r = currentRound + 1; r <= totalRounds; r++) {
-                simBoard.sort((a, b) => {
-                    if (b.points !== a.points) return b.points - a.points;
-                    return (Math.random() - 0.5);
-                });
-
-                const isFinalRound = (r === totalRounds);
-                const currentBubbleBeforeRound = simBoard[Math.min(cutSize - 1, simBoard.length - 1)]?.points || projectedFinalBubble;
-
-                for (let pi = 0; pi < simBoard.length; pi += 2) {
-                    if (pi + 1 >= simBoard.length) {
-                        simBoard[pi].points += 3;
+                field.sort((a, b) => (b.points !== a.points ? b.points - a.points : Math.random() - 0.5));
+                const sortedPts = r === totalRounds ? field.map(p => p.points) : null;
+                for (let pi = 0; pi < field.length; pi += 2) {
+                    const p1 = field[pi];
+                    const p2 = field[pi + 1];
+                    p1.played++;
+                    if (!p2) {
+                        p1.points += 3;
                         continue;
                     }
-
-                    const p1 = simBoard[pi];
-                    const p2 = simBoard[pi + 1];
+                    p2.played++;
                     p1.opponents.push(p2.id);
                     p2.opponents.push(p1.id);
-
-                    const bothCanID = isFinalRound && (p1.points > currentBubbleBeforeRound && p2.points > currentBubbleBeforeRound);
-
-                    const roll = Math.random();
-                    if (bothCanID && roll < 0.75) {
-                        p1.points += 1;
-                        p2.points += 1;
-                    } else if (roll < 0.08) {
-                        p1.points += 1;
-                        p2.points += 1;
-                    } else if (roll < 0.54) {
-                        p1.points += 3;
-                    } else {
-                        p2.points += 3;
-                    }
+                    const id = sortedPts && idProbability(sortedPts, p1.points, p2.points, idGoals, fixedAheadCount) > 0;
+                    const res = rollOutcome(id ? agreed : plain);
+                    p1.points += res.p1;
+                    p2.points += res.p2;
                 }
             }
 
-            let targetAutoAfter1 = 0;
-            let oppAutoAfter1 = 0;
-            let targetAutoAfter2 = 0;
-            let oppAutoAfter2 = 0;
-            let targetAutoAfter3 = 0;
-            let oppAutoAfter3 = 0;
-
+            // Mecze gracza i rywala po tych, które ustala scenariusz.
+            const tAuto = [0, 0, 0, 0];
+            const oAuto = [0, 0, 0, 0];
             for (let mIdx = 1; mIdx < matchesLeft; mIdx++) {
-                const tRoll = rollSingleMatchPts();
-                const oRoll = rollSingleMatchPts();
-                targetAutoAfter1 += tRoll;
-                oppAutoAfter1 += oRoll;
-                if (mIdx >= 2) {
-                    targetAutoAfter2 += tRoll;
-                    oppAutoAfter2 += oRoll;
-                }
-                if (mIdx >= 3) {
-                    targetAutoAfter3 += tRoll;
-                    oppAutoAfter3 += oRoll;
+                const tRoll = rollPts();
+                const oRoll = rollPts();
+                for (let k = 1; k <= Math.min(3, mIdx); k++) {
+                    tAuto[k] += tRoll;
+                    oAuto[k] += oRoll;
                 }
             }
 
-            applyOmwp(simBoard, boardMap, totalRounds, matchesLeft);
+            addBubble(ctx, simBoard, counters, 1);
+            const check = makeCheckPlayerCut(ctx, simBoard, boardMap);
+            const opp = (pts) => (openPair ? pts : null);
+            const hit = (key, ok) => { if (ok) counters[key]++; };
 
-            const sortedEndPts = simBoard.map(p => p.points).sort((a, b) => b - a);
-            const bubbleIdx = Math.min(Math.max(0, cutSize - 1 - fixedAheadCount), sortedEndPts.length - 1);
-            simBubbleSum += sortedEndPts[bubbleIdx] || 0;
+            hit('tieSuccesses', check('t', t + 1 + tAuto[1], opp(o + 1 + oAuto[1])));
+            hit('oppTieSuccesses', check('o', opp(t + 1 + tAuto[1]), o + 1 + oAuto[1]));
+            hit('winSuccesses', check('t', t + 3 + tAuto[1], opp(o + oAuto[1])));
+            hit('lossSuccesses', check('t', t + tAuto[1], opp(o + 3 + oAuto[1])));
 
-            const checkPlayerCut = makeCheckPlayerCut(simBoard, fixedAheadCount, cutSize, cutRule);
-
-            const targetP = boardMap.get(targetId);
-            const oppP = opponentId ? boardMap.get(opponentId) : null;
-            const targetOmwp = targetP?.finalOmwp || 0.5;
-            const oppOmwp = oppP?.finalOmwp || 0.5;
-            const targetGwp = targetP?.gwp || 0.33;
-            const oppGwp = oppP?.gwp || 0.33;
-            const targetOgwp = targetP?.ogwp || 0.33;
-            const oppOgwp = oppP?.ogwp || 0.33;
-
-            const corrOppId = (!isCurrentMatchFinished && opponentId) ? opponentId : null;
-            const corrTargetId = (!isCurrentMatchFinished && opponentId) ? targetId : null;
-
-            const tPtsTie = targetBasePts + 1 + targetAutoAfter1;
-            const oPtsTie = oppBasePts + 1 + oppAutoAfter1;
-            if (checkPlayerCut(targetId, tPtsTie, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsTie)) tieSuccesses++;
-            if (oppP && checkPlayerCut(opponentId, oPtsTie, oppOmwp, oppGwp, oppOgwp, corrTargetId, tPtsTie)) oppTieSuccesses++;
-
-            const tPtsWin = targetBasePts + 3 + targetAutoAfter1;
-            const oPtsWhenTargetWins = oppBasePts + 0 + oppAutoAfter1;
-            if (checkPlayerCut(targetId, tPtsWin, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsWhenTargetWins)) winSuccesses++;
-
-            const tPtsLoss = targetBasePts + 0 + targetAutoAfter1;
-            const oPtsWhenTargetLoses = oppBasePts + 3 + oppAutoAfter1;
-            if (checkPlayerCut(targetId, tPtsLoss, targetOmwp, targetGwp, targetOgwp, corrOppId, oPtsWhenTargetLoses)) lossSuccesses++;
-
-            const tPts2Tie = targetBasePts + 2 + targetAutoAfter2;
-            const oPts2Tie = oppBasePts + 2 + oppAutoAfter2;
-            if (checkPlayerCut(targetId, tPts2Tie, targetOmwp, targetGwp, targetOgwp, corrOppId, oPts2Tie)) doubleTieSuccesses++;
-            if (oppP && checkPlayerCut(opponentId, oPts2Tie, oppOmwp, oppGwp, oppOgwp, corrTargetId, tPts2Tie)) oppDoubleTieSuccesses++;
-
-            if (checkPlayerCut(targetId, targetBasePts + 4 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) winTieSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 3 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) winLossSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 1 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) tieLossSuccesses++;
-            if (checkPlayerCut(targetId, targetBasePts + 6 + targetAutoAfter2, targetOmwp, targetGwp, targetOgwp)) doubleWinSuccesses++;
+            hit('doubleTieSuccesses', check('t', t + 2 + tAuto[2], opp(o + 2 + oAuto[2])));
+            hit('oppDoubleTieSuccesses', check('o', opp(t + 2 + tAuto[2]), o + 2 + oAuto[2]));
+            hit('winTieSuccesses', check('t', t + 4 + tAuto[2]));
+            hit('winLossSuccesses', check('t', t + 3 + tAuto[2]));
+            hit('tieLossSuccesses', check('t', t + 1 + tAuto[2]));
+            hit('doubleWinSuccesses', check('t', t + 6 + tAuto[2]));
 
             // All remaining matches as ID (+1 each). Formerly hardcoded +3, which
             // falsely looked "safe" when matchesLeft was 4+ (e.g. Worlds R8/11).
-            const allIdBonus = matchesLeft;
-            const tPts3Tie = targetBasePts + allIdBonus;
-            const oPts3Tie = oppBasePts + allIdBonus;
-            if (checkPlayerCut(targetId, tPts3Tie, targetOmwp, targetGwp, targetOgwp, corrOppId, oPts3Tie)) tripleTieSuccesses++;
-            if (oppP && checkPlayerCut(opponentId, oPts3Tie, oppOmwp, oppGwp, oppOgwp, corrTargetId, tPts3Tie)) oppTripleTieSuccesses++;
+            hit('tripleTieSuccesses', check('t', t + matchesLeft, opp(o + matchesLeft)));
+            hit('oppTripleTieSuccesses', check('o', opp(t + matchesLeft), o + matchesLeft));
 
             // 3-match plan paths only make sense when exactly 3 matches remain.
             // With 4+ left, keep win-out as +3*matchesLeft; other hybrids stay 3-match shaped
             // but UI must not treat them as finishing the Swiss.
             if (matchesLeft === 3) {
-                const tPtsWin2Tie = targetBasePts + 5 + targetAutoAfter3;
-                const oPtsWin2Tie = oppBasePts + 5 + oppAutoAfter3;
-                if (checkPlayerCut(targetId, tPtsWin2Tie, targetOmwp, targetGwp, targetOgwp)) winDoubleTieSuccesses++;
-                if (oppP && checkPlayerCut(opponentId, oPtsWin2Tie, oppOmwp, oppGwp, oppOgwp)) oppWinDoubleTieSuccesses++;
-
-                if (checkPlayerCut(targetId, targetBasePts + 4 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) winTieLossSuccesses++;
-                if (checkPlayerCut(targetId, targetBasePts + 6 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinLossSuccesses++;
-                if (checkPlayerCut(targetId, targetBasePts + 7 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) twoWinTieSuccesses++;
-                if (checkPlayerCut(targetId, targetBasePts + 9 + targetAutoAfter3, targetOmwp, targetGwp, targetOgwp)) tripleWinSuccesses++;
+                hit('winDoubleTieSuccesses', check('t', t + 5));
+                hit('oppWinDoubleTieSuccesses', check('o', null, o + 5));
+                hit('winTieLossSuccesses', check('t', t + 4));
+                hit('twoWinLossSuccesses', check('t', t + 6));
+                hit('twoWinTieSuccesses', check('t', t + 7));
+                hit('tripleWinSuccesses', check('t', t + 9));
             } else if (matchesLeft > 3) {
-                const maxPts = targetBasePts + matchesLeft * 3;
-                if (checkPlayerCut(targetId, maxPts, targetOmwp, targetGwp, targetOgwp)) tripleWinSuccesses++;
+                hit('tripleWinSuccesses', check('t', t + matchesLeft * 3));
             }
         }
-
-        counters.tieSuccesses = tieSuccesses;
-        counters.oppTieSuccesses = oppTieSuccesses;
-        counters.winSuccesses = winSuccesses;
-        counters.lossSuccesses = lossSuccesses;
-        counters.doubleTieSuccesses = doubleTieSuccesses;
-        counters.oppDoubleTieSuccesses = oppDoubleTieSuccesses;
-        counters.winTieSuccesses = winTieSuccesses;
-        counters.winLossSuccesses = winLossSuccesses;
-        counters.tieLossSuccesses = tieLossSuccesses;
-        counters.doubleWinSuccesses = doubleWinSuccesses;
-        counters.tripleTieSuccesses = tripleTieSuccesses;
-        counters.oppTripleTieSuccesses = oppTripleTieSuccesses;
-        counters.winDoubleTieSuccesses = winDoubleTieSuccesses;
-        counters.oppWinDoubleTieSuccesses = oppWinDoubleTieSuccesses;
-        counters.winTieLossSuccesses = winTieLossSuccesses;
-        counters.twoWinLossSuccesses = twoWinLossSuccesses;
-        counters.twoWinTieSuccesses = twoWinTieSuccesses;
-        counters.tripleWinSuccesses = tripleWinSuccesses;
-        counters.simBubbleSum = simBubbleSum;
 
         return buildResultPayload(ctx, counters, SIM_COUNT, 'montecarlo', {
             simCountUsed: SIM_COUNT
@@ -640,7 +500,10 @@
         EXACT_MAX_MATCHES_STRICT,
         executePreparedTieSimulation,
         executeMonteCarloTieSimulation,
-        executeExactTieSimulation
+        executeExactTieSimulation,
+        MW_FLOOR,
+        matchWinPct,
+        idProbability
     };
 
     if (typeof module !== 'undefined' && module.exports) {

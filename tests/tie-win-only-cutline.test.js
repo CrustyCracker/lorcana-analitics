@@ -254,7 +254,7 @@ describe('cache-bust', () => {
     it('index and /tests load the new app.js token', () => {
         const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
         const testsHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-        assert.match(indexHtml, /app\.js\?v=20261223topcut/);
-        assert.match(testsHtml, /app\.js\?v=20261223topcut/);
+        assert.match(indexHtml, /app\.js\?v=20261224fixes/);
+        assert.match(testsHtml, /app\.js\?v=20261224fixes/);
     });
 });

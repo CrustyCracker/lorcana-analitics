@@ -97,3 +97,14 @@ describe('stan Top Cutu na prawdziwych danych DLC London', () => {
         assert.equal(swissSeed.get(String(api.predictBracket(s.matches)[0].id)), 5);
     });
 });
+
+describe('kolejność stołów inna niż drabinka', () => {
+    it('DLC z grudnia 2026: 4-5 na stole 3, a 3-6 na stole 4, mimo to 1-8 trafia na 4-5', () => {
+        const rows = [39, 38, 38, 37, 37, 37, 37, 37].map((points, i) => ({
+            player: { id: i + 1 }, rank: i + 1, match_points: points, opponent_match_win_percentage: 0.7 - i / 100
+        }));
+        const pair = (t, a, b) => ({ table_number: t, status: 'IN_PROGRESS', players: [a, b], winning_player: null });
+        const s = state({ activeRound: 16, standings: rows, rounds: { 16: [pair(1, 1, 8), pair(2, 2, 7), pair(3, 4, 5), pair(4, 3, 6)] } });
+        assert.deepEqual(seedPairs(s), ['1-8', '4-5', '2-7', '3-6']);
+    });
+});

@@ -207,6 +207,10 @@ function lorcana_slim_match(array $match) {
         'players' => $players,
     ];
 
+    if (!empty($match['match_is_loss'])) {
+        $out['match_is_loss'] = true;
+    }
+
     if (!empty($rels)) {
         $out['player_match_relationships'] = $rels;
     }

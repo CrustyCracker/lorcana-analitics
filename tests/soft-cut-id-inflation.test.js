@@ -5,6 +5,8 @@ const path = require('path');
 
 const {
     calculateSoftCutIdInflation,
+    computeLiveStandingsList,
+    isMatchComplete,
     calculateCutLineBreakdown,
     buildSoftCutIdInflationWarnings,
     formatSoftCutIdInflationHtml
@@ -186,9 +188,10 @@ describe('calculateSoftCutIdInflation', () => {
         const html = formatSoftCutIdInflationHtml(info, { alwaysShow: true });
         assert.match(html, /Minimalny soft cut/);
         assert.match(html, /Min\. soft cut/);
-        assert.match(html, /Musi grać/);
-        assert.match(html, /najszerszy soft cut/);
-        assert.match(html, /≥ 7 stołów \(14 osób\) na 33 pkt/);
+        // Wszystkie mecze skończone: komunikat w czasie przeszłym, nie „musi grać”.
+        assert.match(html, /Musiało grać/);
+        assert.match(html, /Runda skończona: soft cut 34 pkt, 38 osób/);
+        assert.match(html, /musiało grać ≥ 7 z 11 stołów 33 na 33 \(14 osób\), a zagrało 0/);
         assert.match(html, /33 pkt/);
         assert.match(html, /1 stół W\/L = −1 osoba/);
         assert.match(html, /szczegóły/);
@@ -315,6 +318,52 @@ describe('calculateSoftCutIdInflation', () => {
         assert.match(mixedHtml, /nadmuchany próg/);
     });
 
+    describe('London R15 na żywo', () => {
+        const fixture = require(path.join(__dirname, 'fixtures', 'r15-london-pre-tie.json'));
+        const standings = fixture.standings.standings;
+        const ptsOf = new Map(standings.map((s) => [String(s.player.id), s.match_points]));
+        const idsOf = (m) => m.players.map((p) => String(p?.id ?? p));
+        const isMirror33 = (m) => m.players.length === 2 && idsOf(m).every((id) => ptsOf.get(id) === 33);
+        const pairings = fixture.pairings.results;
+        const mirrors = pairings.filter(isMirror33);
+        const asId = (m) => ({ ...m, status: 'COMPLETE', match_is_intentional_draw: true, winning_player: null });
+        const asWin = (m) => ({ ...m, status: 'COMPLETE', match_is_intentional_draw: false, winning_player: Number(idsOf(m)[0]), games_won_by_winner: 2, games_won_by_loser: 0 });
+        const analyse = (list, options = { activeRound: 15, totalRounds: 15 }) => {
+            const live = computeLiveStandingsList(standings, list, { isLiveRoundInProgress: true });
+            return calculateSoftCutIdInflation(live, list, 32, options);
+        };
+
+        it('mecz 0:0 w toku nie jest zakończony', () => {
+            const running = { status: 'IN_PROGRESS', games_won_by_winner: 0, games_won_by_loser: 0, winning_player: null, players: [1, 2] };
+            assert.equal(isMatchComplete(running), false);
+            assert.equal(isMatchComplete({ ...running, games_won_by_winner: 1 }), false);
+            assert.equal(isMatchComplete({ ...running, status: 'COMPLETE' }), true);
+        });
+
+        it('stan nie skacze na 34, gdy kolejne stoły kończą', () => {
+            const half = analyse(pairings.map((m) => (mirrors.indexOf(m) >= 0 && mirrors.indexOf(m) < 4 ? asId(m) : m)));
+            assert.equal(half.mirrorScore, 33);
+            assert.equal(half.lockedIdTables, 4);
+            assert.equal(half.openMirrorTables, 7);
+            assert.equal(half.minTablesMustPlay, 7);
+        });
+
+        it('każdy rozegrany stół zmniejsza liczbę brakujących o 1', () => {
+            const info = analyse(pairings.map((m) => (mirrors.indexOf(m) >= 0 && mirrors.indexOf(m) < 3 ? asWin(m) : m)));
+            assert.equal(info.mirrorScore, 33);
+            assert.equal(info.playedMirrorTables, 3);
+            assert.equal(info.minTablesMustPlay, 4);
+        });
+
+        it('przed ostatnią rundą i po starcie top cutu nie podaje liczby stołów', () => {
+            const early = analyse(pairings, { activeRound: 14, totalRounds: 15 });
+            assert.equal(early.relevant, false);
+            assert.match(formatSoftCutIdInflationHtml(early, { alwaysShow: true }), /w ostatniej rundzie Swissa \(R15\)/);
+            const late = analyse(pairings, { activeRound: 16, totalRounds: 15 });
+            assert.match(formatSoftCutIdInflationHtml(late, { alwaysShow: true }), /Swiss skończony/);
+        });
+    });
+
     it('/tests page hosts Soft EUC front panel + R15 loader + cache-bust', () => {
         const testsHtml = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
         const rootHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -324,8 +373,8 @@ describe('calculateSoftCutIdInflation', () => {
         assert.match(testsHtml, /id="prizeGoalsPanel"/);
         assert.match(testsHtml, /id="testsControlsStrip"/);
         assert.match(testsHtml, /loadR15LondonPreTie\(/);
-        assert.match(testsHtml, /app\.js\?v=20261223topcut/);
-        assert.match(rootHtml, /app\.js\?v=20261223topcut/);
+        assert.match(testsHtml, /app\.js\?v=20261224fixes/);
+        assert.match(rootHtml, /app\.js\?v=20261224fixes/);
         assert.match(testsHtml, /soft-euc-play-hint__warn--alert/);
         assert.match(rootHtml, /soft-euc-play-hint__warn--alert/);
         assert.match(testsHtml, /prize-ladders\.js/);

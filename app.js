@@ -117,7 +117,7 @@ function getTieSimWorker() {
     if (tieSimWorkerFailed || typeof Worker === 'undefined') return null;
     if (tieSimWorker) return tieSimWorker;
     try {
-        tieSimWorker = new Worker('tie-sim-worker.js');
+        tieSimWorker = new Worker('tie-sim-worker.js?v=20261224fixes');
         return tieSimWorker;
     } catch (e) {
         console.warn('Nie udalo sie uruchomic Web Workera TIE — fallback sync.', e);
@@ -145,7 +145,8 @@ function fingerprintTieContext(ctx) {
             co: ctx.completedRoundOpponents,
             um: ctx.liveUnfinishedMatches,
             sc: ctx.simCount,
-            bp: (ctx.basePlayers || []).map(p => [p.id, p.points, p.baseOmwp, p.gwp, p.ogwp])
+            g: ctx.idGoals,
+            bp: (ctx.basePlayers || []).map(p => [p.id, p.points, p.baseOmwp, p.gwp, p.ogwp, p.played, p.extN, p.opponents?.length])
         });
     } catch (e) {
         return null;
@@ -504,7 +505,7 @@ function getFormatSwissRoundsForActiveMode() {
 function detectTopCutActiveFlag(data = latestData) {
     if (!data) return false;
     try {
-        const info = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || []);
+        const info = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || [], null, data);
         return Boolean(info && info.isTopCutActive);
     } catch (e) {
         return false;
@@ -1369,7 +1370,7 @@ async function computeStrategyForPlayerAsync(player, mode = getActiveTournamentM
     const cutSize = parseInt(document.getElementById('cutSize')?.value || '4', 10);
     const cutRule = document.getElementById('cutRule')?.value || 'hard';
     const isCompleted = Boolean(latestData.isCompleted || latestData.displayStatus === 'complete');
-    const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && !isCompleted);
+    const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && activeRound <= totalRounds && !isCompleted);
 
     const pairingsList = getActivePairingsList(latestData);
     const standingsMap = buildStandingsMap(rawStandings);
@@ -1545,8 +1546,10 @@ function resolvePlayerCount(data, standingsLength = 0) {
 
 function getApiTotalRounds(data) {
     const activeRound = resolveActiveRound(data);
-    const fromApi = data?.totalRounds || getDefaultTotalRounds(resolvePlayerCount(data));
-    return Math.max(fromApi || 1, activeRound);
+    // Serwer sumuje tylko rundy Swiss, więc aktywna runda ponad tę liczbę to już Top Cut.
+    const swissFromApi = Number(data?.totalRounds) || 0;
+    if (swissFromApi > 0) return swissFromApi;
+    return Math.max(getDefaultTotalRounds(resolvePlayerCount(data)) || 1, activeRound);
 }
 
 function getStoredRoundsOverride(eventId) {
@@ -1581,8 +1584,9 @@ function getEffectiveTotalRounds(data) {
     const clampMeleeSwiss = (swissLen) => {
         const n = Number(swissLen);
         if (!Number.isFinite(n) || n < 1) return apiRounds;
-        if (!isMelee) return Math.max(n, activeRound);
-        return n;
+        if (isMelee) return n;
+        const swissFromApi = Number(data?.totalRounds) || 0;
+        return Math.max(n, swissFromApi > 0 ? Math.min(activeRound, swissFromApi) : activeRound);
     };
     if (override != null) return clampMeleeSwiss(override);
     const adminRounds = getAdminSwissRoundsDefault();
@@ -1798,7 +1802,7 @@ function buildDataFingerprint(data, cutSize, cutRule) {
         const { score1, score2, hasScore, winnerId } = getMatchScores(m);
         const status = String(m.status || m.state || '').toUpperCase();
         const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === 'DRAW';
-        const isComplete = status === 'COMPLETE' || status === 'FINISHED' || status === 'COMPLETED' || winnerId != null || hasScore || isDraw;
+        const isComplete = isMatchComplete(m);
         if (isComplete) {
             completedSig = (completedSig * 33 + (Number(winnerId) || 0) + (score1 || 0) * 7 + (score2 || 0) * 11 + (isDraw ? 99 : 0) + i) | 0;
         } else {
@@ -1818,7 +1822,8 @@ function buildDataFingerprint(data, cutSize, cutRule) {
         cutSize,
         cutRule,
         effectiveRounds,
-        data?._slimVersion || 0
+        data?._slimVersion || 0,
+        Object.keys(data?.opponentHistory?.rounds || {}).length
     ].join('::');
 }
 
@@ -2788,6 +2793,128 @@ function getLivePageFromScroll(scrollTop, totalItems, pageSize = PAGE_SIZE, rowH
     return Math.max(1, Math.min(totalPages, Math.floor(firstIndex / size) + 1));
 }
 
+const matchOfRound = (data, r) => {
+    const entry = data?.roundsMatches?.[r];
+    return entry ? extractPairingsList(entry.matches || entry) : [];
+};
+
+/**
+ * Rywale każdego gracza w rundach 1..throughRound (tabela standings jest po tej rundzie).
+ * Źródło: pełne mecze rundy albo skrót z serwera: opponentHistory.rounds[r] = [id1, id2, wynik, ...],
+ * gdzie id2 = 0 to bye, a wynik: 1/2 = wygrał pierwszy/drugi, 3 = remis, 0 = bez wyniku.
+ * Zwraca null, gdy brakuje choć jednej rundy: niepełna historia dawałaby fałszywe OMW%.
+ */
+let cachedOpponentHistory = { key: null, rounds: null, value: null };
+function buildOpponentHistory(data, throughRound) {
+    const last = Number(throughRound) || 0;
+    if (!data || last < 1) return null;
+    const c = cachedOpponentHistory;
+    const key = `${data.eventId || ''}:${last}`;
+    if (c.key === key && c.rounds === data.roundsMatches) return c.value;
+
+    const byPlayer = new Map();
+    const get = (id) => {
+        const k = String(id);
+        if (!byPlayer.has(k)) byPlayer.set(k, { opponents: [], played: 0, rounds: [] });
+        return byPlayer.get(k);
+    };
+    const add = (round, a, b, code) => {
+        const pa = get(a);
+        pa.played++;
+        if (!b) {
+            pa.rounds.push({ round, opponentId: null, outcome: code === 2 ? 'LOSS' : 'BYE' });
+            return;
+        }
+        const pb = get(b);
+        pb.played++;
+        pa.opponents.push(String(b));
+        pb.opponents.push(String(a));
+        const names = { 1: ['WIN', 'LOSS'], 2: ['LOSS', 'WIN'], 3: ['TIE', 'TIE'] }[code] || ['?', '?'];
+        pa.rounds.push({ round, opponentId: String(b), outcome: names[0] });
+        pb.rounds.push({ round, opponentId: String(a), outcome: names[1] });
+    };
+
+    let value = byPlayer;
+    for (let r = 1; r <= last; r++) {
+        const full = matchOfRound(data, r);
+        const packed = data.opponentHistory?.rounds?.[r];
+        if (full.length) {
+            for (const m of full) {
+                const a = matchSlotPlayerId(m, 0);
+                const b = matchSlotPlayerId(m, 1);
+                const only = a ?? b;
+                if (only == null) continue;
+                const { winnerId } = getMatchScores(m);
+                if (a == null || b == null) { add(r, only, null, m.match_is_loss ? 2 : 1); continue; }
+                const draw = m.match_is_intentional_draw || m.match_is_unintentional_draw;
+                add(r, a, b, draw ? 3 : (winnerId == null ? 0 : (String(winnerId) === String(a) ? 1 : 2)));
+            }
+        } else if (Array.isArray(packed) && packed.length >= 3) {
+            for (let i = 0; i + 2 < packed.length; i += 3) add(r, packed[i], packed[i + 1], packed[i + 2]);
+        } else {
+            value = null;
+            break;
+        }
+    }
+    cachedOpponentHistory = { key, rounds: data.roundsMatches, value };
+    return value;
+}
+
+/** Rozegrane rundy z bilansu „W-L-D” (Play Hub wlicza w niego bye), gdy nie mamy historii. */
+function roundsPlayedFromRecord(p, fallback) {
+    const u = p?.user_event_status;
+    if (u && (u.matches_won != null || u.matches_lost != null)) {
+        const n = (u.matches_won || 0) + (u.matches_lost || 0) + (u.matches_drawn || 0);
+        if (n > 0) return n;
+    }
+    const parts = String(p?.record || p?.match_record || '').split('-').map(Number);
+    if (parts.length >= 2 && parts.every(Number.isFinite)) {
+        const n = parts.reduce((a, b) => a + b, 0);
+        if (n > 0) return n;
+    }
+    return Math.max(0, fallback || 0);
+}
+
+/**
+ * OMW% na żywo: oficjalna tabela + skończone mecze bieżącej rundy.
+ * Z historią rywali wynik jest dokładny, bez niej dokładamy tylko rywala z bieżącej rundy.
+ */
+function applyLiveOmw(liveStandings, finishedPairs, data, standingsRound) {
+    const core = getTieSimCore();
+    const baseRound = Number(standingsRound) || 0;
+    const hist = buildOpponentHistory(data, baseRound);
+    const rows = new Map();
+    for (const p of liveStandings) {
+        const id = String(p.player?.id ?? p.id);
+        rows.set(id, { p, played: hist?.get(id)?.played ?? roundsPlayedFromRecord(p, baseRound), now: null });
+    }
+    for (const [a, b] of finishedPairs) {
+        const ra = rows.get(String(a));
+        const rb = b != null ? rows.get(String(b)) : null;
+        if (ra) { ra.played++; ra.now = rb ? String(b) : null; }
+        if (rb) { rb.played++; rb.now = ra ? String(a) : null; }
+    }
+    const mw = (id) => {
+        const r = rows.get(id);
+        return r ? core.matchWinPct(r.p.livePoints, r.played) : core.MW_FLOOR;
+    };
+    for (const [id, r] of rows) {
+        const past = hist?.get(id)?.opponents;
+        let sum;
+        let n;
+        if (past) {
+            sum = past.reduce((acc, o) => acc + mw(o), 0);
+            n = past.length;
+        } else {
+            n = baseRound;
+            sum = (Number(r.p.opponent_match_win_percentage) || 0) * n;
+        }
+        if (r.now) { sum += mw(r.now); n++; }
+        r.p.official_omw = r.p.opponent_match_win_percentage;
+        if (n > 0) r.p.opponent_match_win_percentage = sum / n;
+    }
+}
+
 /**
  * Czysta ścieżka process→LIVE ranking (bez DOM) — do stress / testów.
  */
@@ -2795,6 +2922,7 @@ function computeLiveStandingsList(rawStandings, pairingsList, options = {}) {
     const standingsMap = options.standingsMap || buildStandingsMap(rawStandings || []);
     const isLiveRoundInProgress = Boolean(options.isLiveRoundInProgress);
     const liveScoreDeltas = new Map();
+    const finishedPairs = [];
     if (isLiveRoundInProgress && Array.isArray(pairingsList)) {
         for (const m of pairingsList) {
             const p1 = resolvePlayer(getMatchParticipant(m, 1), standingsMap);
@@ -2803,9 +2931,10 @@ function computeLiveStandingsList(rawStandings, pairingsList, options = {}) {
             const id2 = p2?.id;
             const { score1, score2, hasScore, winnerId } = getMatchScores(m);
             const status = (m.status || m.state || "").toUpperCase();
-            const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || winnerId != null || hasScore;
+            const isComplete = isMatchComplete(m);
             const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === "DRAW";
             if (!isComplete) continue;
+            if (id1 || id2) finishedPairs.push(id1 ? [id1, id2] : [id2, null]);
             if (isDraw) {
                 if (id1) liveScoreDeltas.set(String(id1), 1);
                 if (id2) liveScoreDeltas.set(String(id2), 1);
@@ -2838,6 +2967,10 @@ function computeLiveStandingsList(rawStandings, pairingsList, options = {}) {
             livePoints: (p.match_points || 0) + delta,
             delta
         };
+    }
+
+    if (finishedPairs.length && options.data) {
+        applyLiveOmw(liveStandings, finishedPairs, options.data, options.data.standingsRound);
     }
 
     liveStandings.sort((a, b) => {
@@ -3722,7 +3855,7 @@ async function fetchData(eventId, opts = {}) {
         }
 
         if (lastAutoCutSyncedEventId !== String(safeEventId) && data.roundsMatches) {
-            const tcInfo = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || []);
+            const tcInfo = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || [], null, data);
             if (tcInfo.isTopCutActive && tcInfo.actualBracketSize) {
                 const cutSelect = document.getElementById('cutSize');
                 if (cutSelect && Array.from(cutSelect.options || []).some(o => Number(o.value) === tcInfo.actualBracketSize)) {
@@ -3812,13 +3945,11 @@ function getMatchScores(match) {
             return { score1: Number(wonLoser ?? 0), score2: Number(wonWinner), hasScore: true, winnerId };
         }
         // Draw / bye / unresolved winner side — still surface the posted game counts.
+        // Play Hub zwraca też 0:0 dla meczów, które dopiero trwają: to nie jest wynik.
         if (isDraw || winnerId == null) {
-            return {
-                score1: Number(wonWinner),
-                score2: Number(wonLoser ?? 0),
-                hasScore: true,
-                winnerId
-            };
+            const score1 = Number(wonWinner) || 0;
+            const score2 = Number(wonLoser) || 0;
+            return { score1, score2, hasScore: isDraw || score1 > 0 || score2 > 0, winnerId };
         }
     }
 
@@ -3827,6 +3958,19 @@ function getMatchScores(match) {
     const hasScore = (Number(s1) > 0 || Number(s2) > 0);
 
     return { score1: Number(s1), score2: Number(s2), hasScore, winnerId };
+}
+
+/** Czy mecz ma ostateczny wynik (częściowy wynik LIVE, np. 1:0 w trakcie, jeszcze nim nie jest). */
+function isMatchComplete(match) {
+    if (!match) return false;
+    const status = String(match.status || match.state || '').toUpperCase();
+    if (['COMPLETE', 'COMPLETED', 'FINISHED', 'DRAW'].includes(status)) return true;
+    if (match.match_is_intentional_draw || match.match_is_unintentional_draw) return true;
+    const { score1, score2, hasScore, winnerId } = getMatchScores(match);
+    if (winnerId != null) return true;
+    if (!hasScore) return false;
+    const running = ['IN_PROGRESS', 'STARTED', 'PENDING', 'UPCOMING', 'NOT_STARTED'].includes(status);
+    return !running || Math.max(score1, score2) >= 2;
 }
 
 function pairingsMatchKey(match, idx = 0) {
@@ -4498,7 +4642,7 @@ function processPairings(data, opts = {}) {
         const isBye = match.is_bye || match.bye || match.match_is_bye || !raw2 || match.round_type === 'BYE';
         const { hasScore, winnerId } = getMatchScores(match);
         const statusRaw = (match.status || match.state || "").toUpperCase();
-        const isComplete = statusRaw === "COMPLETE" || statusRaw === "FINISHED" || statusRaw === "COMPLETED" || winnerId != null || hasScore;
+        const isComplete = isMatchComplete(match);
         if (isBye || isComplete) completedCount++;
     }
 
@@ -4591,7 +4735,7 @@ function renderPairingsTable() {
         
         const { score1, score2, hasScore, winnerId } = getMatchScores(match);
         const statusRaw = (match.status || match.state || "").toUpperCase();
-        const isComplete = statusRaw === "COMPLETE" || statusRaw === "FINISHED" || statusRaw === "COMPLETED" || winnerId != null || hasScore;
+        const isComplete = isMatchComplete(match);
         const isDraw = match.match_is_intentional_draw || match.match_is_unintentional_draw || statusRaw === "DRAW";
 
         let statusBadge = "";
@@ -4694,7 +4838,7 @@ function calculateTournamentDrawStats(data, pairingsList) {
         pairingsList.forEach(m => {
             const status = (m.status || m.state || '').toUpperCase();
             const { score1, score2, hasScore, winnerId } = getMatchScores(m);
-            const isComplete = status === 'COMPLETE' || status === 'FINISHED' || status === 'COMPLETED' || winnerId != null || hasScore;
+            const isComplete = isMatchComplete(m);
             const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === 'DRAW';
             if (isComplete) {
                 totalMatches++;
@@ -4723,16 +4867,20 @@ function processStandings(data, opts = {}) {
     // Sprawdzamy, czy w bieżącej rundzie mecze jeszcze trwają i nie są ujęte w oficjalnej tabeli standings.
     // W turniejach historycznych lub gdy standings zostały już wygenerowane dla bieżącej rundy (standingsRound >= activeRound),
     // oficjalne punkty w tabeli zawierają już komplet wyników – doliczanie delty zdublowałoby punkty z ostatniej rundy!
-    const isLiveRoundInProgress = Boolean(activeRound > standingsRound && !isCompleted);
+    // Mecze Top Cutu nie zmieniają tabeli Swissa.
+    const isTopCutPhase = activeRound > totalRounds && !isCompleted;
+    const isLiveRoundInProgress = Boolean(activeRound > standingsRound && !isTopCutPhase && !isCompleted);
 
     setElText('eventNameDisplay', data.eventName || 'Turniej');
     setElText('totalPlayersDisplay', resolvePlayerCount(data, rawStandings.length));
-    setElText('activeRoundInfo', `${activeRound}/${totalRounds}`);
+    setElText('activeRoundInfo', isTopCutPhase ? 'Top Cut' : `${activeRound}/${totalRounds}`);
     
     const roundsLeftCount = Math.max(0, totalRounds - activeRound);
     let roundsLeftLabel = "";
     if (activeRound <= 0 && !isCompleted) {
         roundsLeftLabel = "Nie rozpoczęty";
+    } else if (isTopCutPhase) {
+        roundsLeftLabel = "Swiss skończony";
     } else if (isCompleted || (!isLiveRoundInProgress && roundsLeftCount === 0)) {
         roundsLeftLabel = "Turniej zakończony";
     } else if (roundsLeftCount === 0) {
@@ -4787,6 +4935,7 @@ function processStandings(data, opts = {}) {
 
     // 1. Zbieramy delty punktowe z zakończonych meczów w bieżącej rundzie (tylko gdy runda na żywo jest w toku)
     const liveScoreDeltas = new Map();
+    const finishedPairs = [];
     if (isLiveRoundInProgress) {
         for (let i = 0; i < pairingsList.length; i++) {
             const m = pairingsList[i];
@@ -4797,10 +4946,11 @@ function processStandings(data, opts = {}) {
 
             const { score1, score2, hasScore, winnerId } = getMatchScores(m);
             const status = (m.status || m.state || "").toUpperCase();
-            const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || winnerId != null || hasScore;
+            const isComplete = isMatchComplete(m);
             const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === "DRAW";
 
             if (!isComplete) continue;
+            if (id1 || id2) finishedPairs.push(id1 ? [id1, id2] : [id2, null]);
             if (isDraw) {
                 if (id1) liveScoreDeltas.set(String(id1), 1);
                 if (id2) liveScoreDeltas.set(String(id2), 1);
@@ -4839,6 +4989,8 @@ function processStandings(data, opts = {}) {
             delta
         };
     }
+
+    if (finishedPairs.length) applyLiveOmw(liveStandings, finishedPairs, data, standingsRound);
 
     // Sortujemy tabelę LIVE według zasad tiebreakerów Lorcany (Match Points -> OMW% -> GW% -> OGW%)
     liveStandings.sort((a, b) => {
@@ -5377,7 +5529,7 @@ function recalculateTieForSelectedPlayerNow() {
     const cutRule = document.getElementById('cutRule')?.value || 'hard';
 
     const isCompleted = Boolean(latestData.isCompleted || latestData.displayStatus === 'complete');
-    const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && !isCompleted);
+    const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && activeRound <= totalRounds && !isCompleted);
 
     const pairingsList = getActivePairingsList(latestData);
     const standingsMap = buildStandingsMap(rawStandings);
@@ -5639,7 +5791,7 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
             if ((p1 && String(p1.id) === String(targetId)) || (p2 && String(p2.id) === String(targetId))) {
                 const { score1, score2, hasScore, winnerId } = getMatchScores(m);
                 const status = (m.status || m.state || "").toUpperCase();
-                const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || winnerId != null || hasScore;
+                const isComplete = isMatchComplete(m);
                 const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === "DRAW";
 
                 if (isComplete) {
@@ -5683,7 +5835,7 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
 
             const { score1, score2, hasScore, winnerId } = getMatchScores(m);
             const status = (m.status || m.state || "").toUpperCase();
-            const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || winnerId != null || hasScore;
+            const isComplete = isMatchComplete(m);
             const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === "DRAW";
 
             if (isComplete) {
@@ -5746,15 +5898,76 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
     }
 
     const scopedIds = new Set(scopedStandings.map(p => p.player.id));
-    const basePlayers = scopedStandings.map(p => ({
-        id: p.player.id,
-        name: p.player.best_identifier,
-        points: p.match_points,
-        baseOmwp: p.opponent_match_win_percentage || 0.33,
-        gwp: p.game_win_percentage || 0.33,
-        ogwp: p.opponent_game_win_percentage || 0.33,
-        activeOpponentId: roundPairingPairs.get(p.player.id) || null
-    }));
+    // Historia rywali dotyczy tylko turnieju z ekranu; testy i „co jeśli” mogą podać inną tabelę.
+    const baseRounds = isLiveRoundInProgress ? currentRound - 1 : currentRound;
+    const history = latestData?.standings?.standings === standings
+        ? buildOpponentHistory(latestData, baseRounds)
+        : null;
+    const core = getTieSimCore();
+    const paired = new Set();
+    if (isLiveRoundInProgress) {
+        pairingsList.forEach((m) => [1, 2].forEach((slot) => {
+            const id = resolvePlayer(getMatchParticipant(m, slot), standingsMap)?.id;
+            if (id != null) paired.add(String(id));
+        }));
+    }
+    const allPaired = paired.size === 0;
+    const fieldById = new Map(standings.map((p) => [String(p.player?.id), p]));
+    const playsNow = (id) => isLiveRoundInProgress && (allPaired || paired.has(String(id)));
+    const playedOf = (p) => (history?.get(String(p.player.id))?.played ?? roundsPlayedFromRecord(p, baseRounds))
+        + (playsNow(p.player.id) ? 1 : 0);
+    const openIds = new Set(liveUnfinishedMatches.flatMap((m) => [String(m.id1), String(m.id2)]));
+    // Rywal spoza symulowanego zakresu: znany wynik tej rundy albo średnio 1,5 pkt.
+    const outsideMw = (id) => {
+        const p = fieldById.get(String(id));
+        if (!p) return core.MW_FLOOR;
+        const gain = openIds.has(String(id)) ? 1.5 : (fixedMatchDeltas.get(p.player.id) || 0);
+        return core.matchWinPct((p.match_points || 0) + gain, playedOf(p));
+    };
+    const idOf = new Map(scopedStandings.map((p) => [String(p.player.id), p.player.id]));
+
+    const basePlayers = scopedStandings.map(p => {
+        const key = String(p.player.id);
+        const past = history?.get(key)?.opponents;
+        const baseOmwp = p.opponent_match_win_percentage || core.MW_FLOOR;
+        const opponents = [];
+        let extSum = past ? 0 : baseOmwp * Math.max(1, baseRounds);
+        let extN = past ? 0 : Math.max(1, baseRounds);
+        (past || []).forEach((o) => {
+            if (idOf.has(o)) opponents.push(idOf.get(o));
+            else { extSum += outsideMw(o); extN++; }
+        });
+        // Bieżący rywal spoza zakresu (rywali z zakresu dokłada symulacja).
+        const now = isLiveRoundInProgress ? roundPairingPairs.get(p.player.id) : null;
+        if (now != null && !idOf.has(String(now))) { extSum += outsideMw(now); extN++; }
+        return {
+            id: p.player.id,
+            name: p.player.best_identifier,
+            points: p.match_points,
+            baseOmwp,
+            gwp: p.game_win_percentage || 0.33,
+            ogwp: p.opponent_game_win_percentage || 0.33,
+            played: playedOf(p),
+            active: allPaired || paired.has(key),
+            opponents,
+            extSum,
+            extN,
+            activeOpponentId: roundPairingPairs.get(p.player.id) || null
+        };
+    });
+
+    // Cele, dla których gracze umawiają remis w ostatniej rundzie. Na DLC ME1 to twardy Top 8
+    // i miękkie Top 32 bez względu na to, który próg akurat liczymy.
+    const idGoals = getActiveTournamentMode() === 'MAIN1'
+        ? [{ size: 8, rule: 'hard' }, { size: SOFT_EUC_CONTINENTALS_CUT, rule: 'soft' }]
+        : [{ size: cutSize, rule: cutRule }];
+    if (isLiveRoundInProgress && currentRound === totalRounds) {
+        const sortedPts = standings.map((p) => p.match_points || 0).sort((a, b) => b - a);
+        const ptsOf = (id) => fieldById.get(String(id))?.match_points || 0;
+        liveUnfinishedMatches.forEach((m) => {
+            m.idProb = core.idProbability(sortedPts, ptsOf(m.id1), ptsOf(m.id2), idGoals, 0);
+        });
+    }
 
     const oppBasePlayer = opponentId ? basePlayers.find(p => p.id === opponentId) : null;
     const oppBasePts = oppBasePlayer
@@ -5786,21 +5999,22 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
         const in1 = scopedIds.has(m.id1);
         const in2 = scopedIds.has(m.id2);
         if (in1 && in2) {
-            scopedUnfinished.push({ id1: m.id1, id2: m.id2 });
+            scopedUnfinished.push({ id1: m.id1, id2: m.id2, idProb: m.idProb || 0 });
         } else if (scoped && (in1 || in2)) {
             // Cross-boundary pairing: keep the in-scope player’s result via a ghost opponent.
             // Omitting these was a false-safe-TIE bug (pair-downs never scored).
             scopedUnfinished.push({
                 id1: in1 ? m.id1 : m.id2,
                 id2: null,
-                ghost: true
+                ghost: true,
+                idProb: m.idProb || 0
             });
         }
     }
 
     const fullUnfinished = liveUnfinishedMatches
         .filter(m => !isTargetPair(m.id1, m.id2))
-        .map(m => ({ id1: m.id1, id2: m.id2 }));
+        .map(m => ({ id1: m.id1, id2: m.id2, idProb: m.idProb || 0 }));
 
     const scopedFixedDeltas = [];
     fixedMatchDeltas.forEach((delta, id) => {
@@ -5808,7 +6022,8 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
     });
     const scopedCompletedOpponents = [];
     completedRoundOpponents.forEach((opp, id) => {
-        if (scopedIds.has(id)) scopedCompletedOpponents.push([id, opp]);
+        // Rywal spoza zakresu jest już wliczony w extSum.
+        if (scopedIds.has(id) && scopedIds.has(opp)) scopedCompletedOpponents.push([id, opp]);
     });
 
     const simCount = Math.max(20, Number(simCountOverride) || getAdaptiveSimCount(fullPlayerCount));
@@ -5827,6 +6042,8 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
         totalRounds,
         projectedFinalBubble,
         matchesLeft,
+        baseRounds: Math.max(1, baseRounds),
+        idGoals,
         isCurrentMatchFinished,
         targetBasePts,
         oppBasePts,
@@ -6204,7 +6421,7 @@ function getPlayerHistoricalMatches(playerId, data) {
         const scores = getMatchScores(m);
         const status = (m.status || m.state || "").toUpperCase();
         const isDraw = m.match_is_intentional_draw || m.match_is_unintentional_draw || status === "DRAW";
-        const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || scores.winnerId != null || scores.hasScore;
+        const isComplete = isMatchComplete(m);
 
         let outcome = "W TOKU";
         let myScore = isP1 ? scores.score1 : scores.score2;
@@ -6255,12 +6472,36 @@ function openOmwpInspector(playerId) {
     setElText('omwpCurrentGwp', officialGwp + "%");
     setElText('omwpCurrentOgwp', officialOgwp + "%");
 
-    const history = getPlayerHistoricalMatches(playerId, latestData);
     const standingsMap = (cachedStandingsMap && cachedStandingsMap.size > 0)
         ? cachedStandingsMap
         : buildStandingsMap(standings);
     const totalRounds = getEffectiveTotalRounds(latestData);
-    const activePairingsList = getActivePairingsList(latestData);
+    const activeRound = resolveActiveRound(latestData);
+    const inSwiss = activeRound <= totalRounds;
+    const activePairingsList = inSwiss ? getActivePairingsList(latestData) : [];
+    const baseRound = Math.min(Number(latestData.standingsRound) || 0, totalRounds);
+    const isLive = inSwiss && activeRound > baseRound;
+
+    // Mecze pobrane w całości (z wynikiem w grach) + starsze rundy ze skrótu historii.
+    const past = buildOpponentHistory(latestData, baseRound);
+    const history = getPlayerHistoricalMatches(playerId, latestData).filter((h) => h.round <= totalRounds && h.opponent?.id != null);
+    const known = new Set(history.map((h) => h.round));
+    (past?.get(String(playerId))?.rounds || []).forEach((r) => {
+        if (known.has(r.round) || r.opponentId == null) return;
+        const opp = standingsMap.get(r.opponentId);
+        history.push({ round: r.round, opponent: { id: r.opponentId, name: opp?.name }, outcome: r.outcome, isComplete: true });
+    });
+    history.sort((a, b) => a.round - b.round);
+    const liveById = new Map((cachedLiveStandings.length ? cachedLiveStandings : standings)
+        .map((p) => [String(p.player?.id ?? p.id), p]));
+    const liveMatchOf = new Map();
+    if (isLive) {
+        activePairingsList.forEach((m) => [0, 1].forEach((slot) => {
+            const id = matchSlotPlayerId(m, slot);
+            if (id != null) liveMatchOf.set(String(id), m);
+        }));
+    }
+    const core = getTieSimCore();
 
     const tbody = document.getElementById('omwpOpponentsBody');
     if (!tbody) return;
@@ -6279,7 +6520,6 @@ function openOmwpInspector(playerId) {
     let dragCount = 0;
     let rowsHtml = "";
 
-    let currentMwpSum = 0;
     let maxMwpSum = 0;
     let minMwpSum = 0;
 
@@ -6291,48 +6531,27 @@ function openOmwpInspector(playerId) {
         if (oppStanding) oppName = formatStandingsPlayerName(oppStanding);
 
         const safeOppName = escapeHtml(oppName);
-        const oppPts = oppStanding ? (oppStanding.livePoints || oppStanding.match_points) : 0;
+        const liveMatch = liveMatchOf.get(String(oppId)) || null;
+        const isOppStillPlaying = Boolean(liveMatch && !isMatchComplete(liveMatch));
+        const oppPts = Number(liveById.get(String(oppId))?.livePoints ?? oppStanding?.match_points ?? 0);
+        const oppPlayed = (past?.get(String(oppId))?.played ?? roundsPlayedFromRecord(oppStanding, baseRound))
+            + (liveMatch && !isOppStillPlaying ? 1 : 0);
         const oppRecord = escapeHtml(oppStanding ? (oppStanding.record || oppStanding.match_record || `${oppStanding.user_event_status?.matches_won || 0}-${oppStanding.user_event_status?.matches_lost || 0}`) : "-");
         const oppGwp = oppStanding ? ((oppStanding.game_win_percentage || 0) * 100).toFixed(1) + "%" : "-";
 
-        const maxPtsTotal = totalRounds * 3;
-        const rawMwp = Math.min(1.0, oppPts / Math.max(1, maxPtsTotal));
-        const isFloor = rawMwp < 0.3333;
-        const oppMwp = Math.max(0.3333, rawMwp);
-
-        currentMwpSum += oppMwp;
-
-        let liveMatchInfo = "Zakończony";
-        let isOppStillPlaying = false;
-        if (oppId) {
-            for (const m of activePairingsList) {
-                const p1 = resolvePlayer(getMatchParticipant(m, 1), standingsMap);
-                const p2 = resolvePlayer(getMatchParticipant(m, 2), standingsMap);
-                if ((p1 && String(p1.id) === String(oppId)) || (p2 && String(p2.id) === String(oppId))) {
-                    const scores = getMatchScores(m);
-                    const status = (m.status || m.state || "").toUpperCase();
-                    const isComplete = status === "COMPLETE" || status === "FINISHED" || status === "COMPLETED" || scores.winnerId != null || scores.hasScore;
-                    if (!isComplete) {
-                        isOppStillPlaying = true;
-                        liveMatchInfo = `<span style="color: #f39c12; font-weight: bold;">⚔️ Stół #${escapeHtml(m.table_number || '?')} (W grze)</span>`;
-                    }
-                    break;
-                }
-            }
-        }
-
-        if (isOppStillPlaying) {
-            maxMwpSum += Math.max(0.3333, (oppPts + 3) / maxPtsTotal);
-            minMwpSum += Math.max(0.3333, (oppPts + 0) / maxPtsTotal);
-        } else {
-            maxMwpSum += oppMwp;
-            minMwpSum += oppMwp;
-        }
+        // MW% rywala: jego punkty przez rundy, które sam rozegrał (nie przez wszystkie rundy turnieju).
+        const oppMwp = core.matchWinPct(oppPts, oppPlayed);
+        const isFloor = oppPlayed === 0 || oppPts / (3 * oppPlayed) < core.MW_FLOOR;
+        const liveMatchInfo = isOppStillPlaying
+            ? `<span style="color: #f39c12; font-weight: bold;">⚔️ Stół #${escapeHtml(liveMatch.table_number || '?')} (W grze)</span>`
+            : "Zakończony";
+        maxMwpSum += isOppStillPlaying ? core.matchWinPct(oppPts + 3, oppPlayed + 1) : oppMwp;
+        minMwpSum += isOppStillPlaying ? core.matchWinPct(oppPts, oppPlayed + 1) : oppMwp;
 
         let impactBadge = "";
         const playerOmwpFloat = (targetPlayer.opponent_match_win_percentage || 0.5);
         if (isFloor) {
-            impactBadge = `<span class="badge-floor">🛡️ Floor 33.3%</span>`;
+            impactBadge = `<span class="badge-floor">🛡️ Podłoga 33%</span>`;
             floorCount++;
         } else if (oppMwp > playerOmwpFloat) {
             const diff = ((oppMwp - playerOmwpFloat) * 100).toFixed(1);
@@ -6344,10 +6563,11 @@ function openOmwpInspector(playerId) {
             dragCount++;
         }
 
+        const score = item.myScore != null ? ` (${item.myScore}-${item.oppScore})` : '';
         let resultBadge = `<span style="color: #aaa;">${escapeHtml(item.outcome)}</span>`;
-        if (item.outcome === "WIN") resultBadge = `<span style="color: #2ecc71; font-weight: bold;">WIN (${item.myScore}-${item.oppScore})</span>`;
-        if (item.outcome === "LOSS") resultBadge = `<span style="color: #e74c3c; font-weight: bold;">LOSS (${item.myScore}-${item.oppScore})</span>`;
-        if (item.outcome === "TIE") resultBadge = `<span style="color: #f1c40f; font-weight: bold;">TIE (${item.myScore}-${item.oppScore})</span>`;
+        if (item.outcome === "WIN") resultBadge = `<span style="color: #2ecc71; font-weight: bold;">WIN${score}</span>`;
+        if (item.outcome === "LOSS") resultBadge = `<span style="color: #e74c3c; font-weight: bold;">LOSS${score}</span>`;
+        if (item.outcome === "TIE") resultBadge = `<span style="color: #f1c40f; font-weight: bold;">TIE${score}</span>`;
 
         rowsHtml += `
             <tr>
@@ -6366,14 +6586,18 @@ function openOmwpInspector(playerId) {
 
     tbody.innerHTML = rowsHtml;
 
-    const maxOmwp = ((maxMwpSum / history.length) * 100).toFixed(1);
-    const minOmwp = ((minMwpSum / history.length) * 100).toFixed(1);
+    // Bez kompletu rund średnia z części rywali byłaby fałszywa, więc zostaje oficjalna wartość.
+    const complete = Boolean(past);
+    const maxOmwp = complete ? ((maxMwpSum / history.length) * 100).toFixed(1) : officialOmwp;
+    const minOmwp = complete ? ((minMwpSum / history.length) * 100).toFixed(1) : officialOmwp;
     setElText('omwpMaxVal', maxOmwp + "%");
     setElText('omwpMinVal', minOmwp + "%");
 
-    let insightText = `Gracz rozegrał mecze z <strong>${history.length}</strong> rywalami. `;
+    let insightText = complete
+        ? `Gracz rozegrał mecze z <strong>${history.length}</strong> rywalami. `
+        : `⚠️ Serwer nie ma jeszcze wszystkich rund, więc lista rywali jest niepełna (${history.length}), a OMW% to oficjalna wartość z tabeli. `;
     if (boostCount > 0) insightText += `Aż <strong>${boostCount}</strong> rywali radzi sobie świetnie i ciągnie OMWP w górę (🚀). `;
-    if (floorCount > 0) insightText += `<strong>${floorCount}</strong> rywali jest objętych ochronnym limitem Floor 33.33% (🛡️), dzięki czemu ich porażki nie obniżają OMWP poniżej 33.3%. `;
+    if (floorCount > 0) insightText += `<strong>${floorCount}</strong> rywali jest objętych ochronnym limitem 33% (🛡️), dzięki czemu ich porażki nie obniżają OMWP poniżej 33%. `;
     if (maxOmwp !== minOmwp) {
         insightText += `<br/>⚡ <strong>Wpływ trwających meczów:</strong> Część Twoich byłych rywali wciąż gra w tej rundzie! Jeśli wygrają swoje mecze, Twoje OMWP może wzrosnąć nawet do <strong>${maxOmwp}%</strong>.`;
     }
@@ -6546,16 +6770,16 @@ function recalculateNextRoundPairingsPredictor(sim, targetPlayer, activeRound, t
 // -------------------------------------------------------------
 
 /**
- * Soft-cut intentional-draw inflation hint.
+ * Ile stołów musi grać, żeby umówione remisy nie podbiły miękkiego cutu (Top X + remisujący punktami).
  *
- * For soft invitations (Top X + equal points), mutual IDs on score S lock both
- * players onto S+1 and can raise the soft threshold. Returns how many of those
- * mirror tables must finish decisive (W/L, not ID) so the soft threshold stays
- * at S instead of S+1 — same math as DLC ME1 R15 (33v33 → 34).
+ * Liczymy na punktach SPRZED ostatniej rundy: przy progu S każdy stół „S na S”, który weźmie ID,
+ * daje dwie osoby na S+1, a rozegrany tylko jedną. Próg zostaje na S, gdy na >= S+1 skończy
+ * mniej niż X osób. Pozostałe otwarte stoły („z dołu”) liczymy w najgorszym wariancie, a
+ * minTablesBestCase mówi, ile wystarczy, gdy dołożą najmniej osób.
  *
- * Works on live open mirrors and/or already-completed intentional draws.
+ * options: { activeRound, totalRounds }. Poza ostatnią rundą Swissa wynik nie ma sensu, więc go nie ma.
  */
-function calculateSoftCutIdInflation(liveStandings, pairingsList = [], cutSize = 32) {
+function calculateSoftCutIdInflation(liveStandings, pairingsList = [], cutSize = 32, options = {}) {
     if (!liveStandings || liveStandings.length === 0) return null;
     const size = Math.max(2, Math.min(256, Number(cutSize) || 32));
 
@@ -6564,359 +6788,180 @@ function calculateSoftCutIdInflation(liveStandings, pairingsList = [], cutSize =
     for (const p of liveStandings) {
         const id = p?.player?.id ?? p?.id;
         if (id == null) continue;
-        const key = String(id);
-        const pts = Number(p.livePoints ?? p.match_points ?? 0);
-        ptsById.set(key, pts);
-        nameById.set(key, formatStandingsPlayerName(p));
+        ptsById.set(String(id), Number(p.livePoints ?? p.match_points ?? 0));
+        nameById.set(String(id), formatStandingsPlayerName(p));
     }
     if (ptsById.size < size) return null;
 
-    const sortedPts = [...ptsById.values()].sort((a, b) => b - a);
-    const currentThresh = sortedPts[size - 1];
-    const currentInvites = sortedPts.filter((p) => p >= currentThresh).length;
-
-    const matches = Array.isArray(pairingsList) ? pairingsList : extractPairingsList(pairingsList);
-    const mirrorsByScore = new Map();
-
-    const pushMirror = (score, entry) => {
-        if (!Number.isFinite(score) || score < 0) return;
-        if (!mirrorsByScore.has(score)) mirrorsByScore.set(score, []);
-        mirrorsByScore.get(score).push(entry);
-    };
-
-    for (const match of matches) {
-        if (!match || match.match_is_bye || match.is_bye) continue;
-        const status = String(match.status || match.state || '').toUpperCase();
-        const { hasScore, winnerId } = getMatchScores(match);
-        const isDraw = Boolean(
-            match.match_is_intentional_draw
-            || match.match_is_unintentional_draw
-            || status === 'DRAW'
-        );
-        const isComplete = status === 'COMPLETE' || status === 'FINISHED' || status === 'COMPLETED'
-            || winnerId != null || hasScore || isDraw;
-        const isIntentional = Boolean(match.match_is_intentional_draw);
-
-        const raw1 = getMatchParticipant(match, 1);
-        const raw2 = getMatchParticipant(match, 2);
-        const id1 = raw1 && typeof raw1 === 'object'
-            ? (raw1.id ?? raw1.player?.id ?? null)
-            : raw1;
-        const id2 = raw2 && typeof raw2 === 'object'
-            ? (raw2.id ?? raw2.player?.id ?? null)
-            : raw2;
-        if (id1 == null || id2 == null) continue;
-        const k1 = String(id1);
-        const k2 = String(id2);
-        if (!ptsById.has(k1) || !ptsById.has(k2)) continue;
-
-        const cur1 = ptsById.get(k1);
-        const cur2 = ptsById.get(k2);
-        const table = match.table_number ?? match.tableNumber ?? null;
-
-        if (!isComplete) {
-            // Open match: live points are still pre-match.
-            if (cur1 === cur2) {
-                pushMirror(cur1, {
-                    table,
-                    state: 'open',
-                    intentional: false,
-                    score: cur1,
-                    players: [
-                        { id: id1, name: nameById.get(k1) || `#${id1}`, pts: cur1 },
-                        { id: id2, name: nameById.get(k2) || `#${id2}`, pts: cur2 }
-                    ]
-                });
-            }
-            continue;
-        }
-
-        // Completed intentional draw with equal current points ⇒ mirror from score-1.
-        if (isIntentional && cur1 === cur2 && cur1 > 0) {
-            pushMirror(cur1 - 1, {
-                table,
-                state: 'locked_id',
-                intentional: true,
-                score: cur1 - 1,
-                players: [
-                    { id: id1, name: nameById.get(k1) || `#${id1}`, pts: cur1 },
-                    { id: id2, name: nameById.get(k2) || `#${id2}`, pts: cur2 }
-                ]
-            });
-        }
-    }
-
-    if (mirrorsByScore.size === 0) {
-        return {
-            cutSize: size,
-            relevant: false,
-            reason: 'no_mirrors',
-            currentThresh,
-            currentInvites,
-            mirrorScore: null,
-            bandPts: null,
-            lockedIdTables: 0,
-            openMirrorTables: 0,
-            mirrorTables: 0,
-            climberTables: 0,
-            maxClimbersToBand: 0,
-            geBandNow: currentInvites,
-            geBandIfAllId: currentInvites,
-            geBandIfAllPlay: currentInvites,
-            minTablesMustPlay: 0,
-            minPeopleMustPlay: 0,
-            minAchievableSoftCut: currentThresh,
-            canReachMinSoftCut: true,
-            projectedThreshIfAllId: currentThresh,
-            projectedThreshIfAllPlay: currentThresh,
-            projectedInvitesIfAllId: currentInvites,
-            projectedInvitesIfAllPlay: currentInvites,
-            tables: []
-        };
-    }
-
-    // Prefer mirrors that feed soft-cut inflation:
-    // - Pre-round / open: mirrors AT currentThresh (33v33 while soft #32 still sits on 33)
-    //   inflate the band to thresh+1.
-    // - Post-round locked IDs: players already on thresh, mirrors recorded as thresh-1.
-    let mirrorScore;
-    if (mirrorsByScore.has(currentThresh)) {
-        mirrorScore = currentThresh;
-    } else if (mirrorsByScore.has(currentThresh - 1)) {
-        mirrorScore = currentThresh - 1;
-    } else {
-        const candidates = [...mirrorsByScore.keys()].sort((a, b) => b - a);
-        mirrorScore = candidates.find((s) => s <= currentThresh) ?? candidates[0];
-    }
-
-    const tables = mirrorsByScore.get(mirrorScore) || [];
-    const lockedIdTables = tables.filter((t) => t.state === 'locked_id').length;
-    const openMirrorTables = tables.filter((t) => t.state === 'open').length;
-    const mirrorTables = tables.length;
-    const bandPts = mirrorScore + 1;
-
-    // Rewind locked IDs to pre-draw points for a clean projection.
-    const basePts = new Map(ptsById);
-    for (const t of tables) {
-        if (t.state !== 'locked_id') continue;
-        for (const pl of t.players) {
-            const k = String(pl.id);
-            basePts.set(k, mirrorScore);
-        }
-    }
-
-    // Pre-round climbers: open non-mirror tables that can still reach ≥band
-    // (e.g. 31→34 via W, lone 33 vs 32 via W/ID). Max-inflation path — same
-    // trap as docs/soft-cut-pre-round-forecast.md (without them k looks like 3–4).
-    const mirrorPlayerIds = new Set();
-    for (const t of tables) {
-        for (const pl of t.players) mirrorPlayerIds.add(String(pl.id));
-    }
-    const climberTables = [];
-    for (const match of matches) {
-        if (!match || match.match_is_bye || match.is_bye) continue;
-        const status = String(match.status || match.state || '').toUpperCase();
-        const { hasScore, winnerId } = getMatchScores(match);
-        const isDraw = Boolean(
-            match.match_is_intentional_draw
-            || match.match_is_unintentional_draw
-            || status === 'DRAW'
-        );
-        const isComplete = status === 'COMPLETE' || status === 'FINISHED' || status === 'COMPLETED'
-            || winnerId != null || hasScore || isDraw;
-        if (isComplete) continue; // finished players already sit at post points
-
-        const raw1 = getMatchParticipant(match, 1);
-        const raw2 = getMatchParticipant(match, 2);
-        const id1 = raw1 && typeof raw1 === 'object'
-            ? (raw1.id ?? raw1.player?.id ?? null)
-            : raw1;
-        const id2 = raw2 && typeof raw2 === 'object'
-            ? (raw2.id ?? raw2.player?.id ?? null)
-            : raw2;
-        if (id1 == null || id2 == null) continue;
-        const k1 = String(id1);
-        const k2 = String(id2);
-        if (!ptsById.has(k1) || !ptsById.has(k2)) continue;
-        if (mirrorPlayerIds.has(k1) || mirrorPlayerIds.has(k2)) continue;
-
-        const cur1 = ptsById.get(k1);
-        const cur2 = ptsById.get(k2);
-        // Someone below the band who can still climb onto ≥band this round
-        // (includes equal-score mirrors at lower scores, e.g. 31v31 → winner 34).
-        const canClimb = (cur1 < bandPts && (cur1 + 3 >= bandPts || cur1 + 1 >= bandPts))
-            || (cur2 < bandPts && (cur2 + 3 >= bandPts || cur2 + 1 >= bandPts));
-        if (!canClimb) continue;
-
-        climberTables.push({
-            table: match.table_number ?? match.tableNumber ?? null,
-            players: [
-                { id: id1, pts: cur1 },
-                { id: id2, pts: cur2 }
-            ]
-        });
-    }
-
-    const countGe = (map, band) => {
+    const threshOf = (map) => [...map.values()].sort((x, y) => y - x)[size - 1];
+    const countGe = (map, min) => {
         let n = 0;
-        for (const v of map.values()) if (v >= band) n++;
+        for (const v of map.values()) if (v >= min) n++;
         return n;
     };
-    const softThreshOf = (map) => {
-        const arr = [...map.values()].sort((a, b) => b - a);
-        if (arr.length < size) return arr[arr.length - 1] ?? 0;
-        return arr[size - 1];
-    };
-    const softInvitesOf = (map) => {
-        const th = softThreshOf(map);
-        return countGe(map, th);
-    };
+    const currentThresh = threshOf(ptsById);
+    const currentInvites = countGe(ptsById, currentThresh);
+    const totalRounds = Number(options.totalRounds) || null;
+    const idle = (reason) => ({
+        cutSize: size,
+        relevant: false,
+        reason,
+        totalRounds,
+        currentThresh,
+        currentInvites,
+        mirrorScore: null,
+        bandPts: null,
+        lockedIdTables: 0,
+        openMirrorTables: 0,
+        playedMirrorTables: 0,
+        mirrorTables: 0,
+        climberTables: 0,
+        maxClimbersToBand: 0,
+        geBandNow: currentInvites,
+        geBandIfAllId: currentInvites,
+        geBandIfAllPlay: currentInvites,
+        minTablesMustPlay: 0,
+        minTablesBestCase: 0,
+        minPeopleMustPlay: 0,
+        minAchievableSoftCut: currentThresh,
+        canReachMinSoftCut: true,
+        projectedThreshIfAllId: currentThresh,
+        projectedThreshIfAllPlay: currentThresh,
+        projectedInvitesIfAllId: currentInvites,
+        projectedInvitesIfAllPlay: currentInvites,
+        roundOver: false,
+        tables: []
+    });
 
-    /** Apply outcome that maximizes people on ≥band for one open climber table. */
-    const applyClimberMaxToMap = (m, climber, band) => {
-        const a = String(climber.players[0].id);
-        const b = String(climber.players[1].id);
-        const pa = climber.players[0].pts;
-        const pb = climber.players[1].pts;
-        const outcomes = [
-            [[a, pa + 3], [b, pb]],
-            [[a, pa], [b, pb + 3]],
-            [[a, pa + 1], [b, pb + 1]]
-        ];
-        let best = outcomes[0];
-        let bestGe = -1;
-        for (const o of outcomes) {
-            let ge = 0;
-            for (const [, pts] of o) if (pts >= band) ge++;
-            if (ge > bestGe) {
-                bestGe = ge;
-                best = o;
-            }
-        }
-        for (const [id, pts] of best) m.set(id, pts);
-        return bestGe;
-    };
-    const applyMaxClimbers = (m, band) => {
-        let added = 0;
-        for (const c of climberTables) {
-            // Count how many of these two were already ≥band before applying.
-            const before = (Number(m.get(String(c.players[0].id)) || 0) >= band ? 1 : 0)
-                + (Number(m.get(String(c.players[1].id)) || 0) >= band ? 1 : 0);
-            const afterLocal = applyClimberMaxToMap(m, c, band);
-            added += Math.max(0, afterLocal - before);
-        }
-        return added;
-    };
+    const activeRound = Number(options.activeRound) || null;
+    if (activeRound && totalRounds && activeRound < totalRounds) return idle('not_last_round');
+    if (activeRound && totalRounds && activeRound > totalRounds) return idle('swiss_over');
 
-    const applyAllId = () => {
-        const m = new Map(basePts);
-        for (const t of tables) {
-            for (const pl of t.players) m.set(String(pl.id), mirrorScore + 1);
-        }
-        applyMaxClimbers(m, bandPts);
-        return m;
-    };
-    const applyAllPlay = () => {
-        const m = new Map(basePts);
-        for (const t of tables) {
-            const a = String(t.players[0].id);
-            const b = String(t.players[1].id);
-            m.set(a, mirrorScore + 3);
-            m.set(b, mirrorScore);
-        }
-        applyMaxClimbers(m, bandPts);
-        return m;
-    };
-    const applyMixed = (playCount) => {
-        const m = new Map(basePts);
-        tables.forEach((t, idx) => {
-            const a = String(t.players[0].id);
-            const b = String(t.players[1].id);
-            if (idx < playCount) {
-                m.set(a, mirrorScore + 3);
-                m.set(b, mirrorScore);
-            } else {
-                m.set(a, mirrorScore + 1);
-                m.set(b, mirrorScore + 1);
-            }
+    // Mecze rundy + cofnięcie skończonych wyników do punktów sprzed rundy.
+    const prePts = new Map(ptsById);
+    const tables = [];
+    const list = Array.isArray(pairingsList) ? pairingsList : extractPairingsList(pairingsList);
+    for (const match of list) {
+        if (!match) continue;
+        const ids = [1, 2].map((slot) => {
+            const raw = getMatchParticipant(match, slot);
+            const id = raw && typeof raw === 'object' ? (raw.id ?? raw.player?.id ?? null) : raw;
+            return id == null ? null : String(id);
         });
-        applyMaxClimbers(m, bandPts);
-        return m;
-    };
-
-    const ifAllId = applyAllId();
-    const ifAllPlay = applyAllPlay();
-    const geBandIfAllId = countGe(ifAllId, bandPts);
-    const geBandIfAllPlay = countGe(ifAllPlay, bandPts);
-    const geBandNow = countGe(ptsById, bandPts);
-    const maxClimbersToBand = climberTables.reduce((sum, c) => {
-        const pa = c.players[0].pts;
-        const pb = c.players[1].pts;
-        const local = Math.max(
-            (pa + 3 >= bandPts ? 1 : 0) + (pb >= bandPts ? 1 : 0),
-            (pa >= bandPts ? 1 : 0) + (pb + 3 >= bandPts ? 1 : 0),
-            (pa + 1 >= bandPts ? 1 : 0) + (pb + 1 >= bandPts ? 1 : 0)
-        );
-        return sum + local;
-    }, 0);
-
-    // Min decisive results among these mirrors so soft threshold stays at mirrorScore
-    // (i.e. fewer than cutSize players reach bandPts) — that floor is the min soft cut
-    // these bubble mirrors can still unlock.
-    let minTablesMustPlay = 0;
-    if (geBandIfAllId >= size) {
-        minTablesMustPlay = mirrorTables; // fallback if even all-play can't drop
-        for (let k = 0; k <= mirrorTables; k++) {
-            const ge = countGe(applyMixed(k), bandPts);
-            if (ge < size) {
-                minTablesMustPlay = k;
-                break;
+        const [k1, k2] = ids;
+        const complete = isMatchComplete(match);
+        const status = String(match.status || match.state || '').toUpperCase();
+        const draw = Boolean(match.match_is_intentional_draw || match.match_is_unintentional_draw || status === 'DRAW');
+        const { score1, score2, winnerId } = getMatchScores(match);
+        const winner = winnerId != null ? String(winnerId) : (score1 > score2 ? k1 : (score2 > score1 ? k2 : null));
+        if (complete) {
+            for (const k of ids) {
+                if (k == null || !ptsById.has(k)) continue;
+                const gained = draw ? 1 : (winner === k ? 3 : 0);
+                prePts.set(k, Math.max(0, ptsById.get(k) - gained));
             }
         }
-        // If all-play still has ge >= size, threshold cannot fall via these tables alone.
-        if (countGe(ifAllPlay, bandPts) >= size) {
-            minTablesMustPlay = null; // impossible with this mirror set
-        }
+        if (k1 == null || k2 == null || !ptsById.has(k1) || !ptsById.has(k2)) continue;
+        const state = !complete ? 'open' : (draw ? 'locked_id' : 'played');
+        tables.push({ table: match.table_number ?? match.tableNumber ?? null, state, ids, winner });
     }
 
-    const projectedThreshIfAllId = softThreshOf(ifAllId);
-    const projectedThreshIfAllPlay = softThreshOf(ifAllPlay);
-    // Lowest soft threshold these mirrors can still produce (W/L instead of ID).
-    const minAchievableSoftCut = projectedThreshIfAllPlay;
-    const canReachMinSoftCut = minTablesMustPlay != null
-        && minAchievableSoftCut < projectedThreshIfAllId;
-    const minPeopleMustPlay = minTablesMustPlay == null
-        ? null
-        : minTablesMustPlay * 2;
+    const pre = (k) => prePts.get(k);
+    const isMirror = (t) => pre(t.ids[0]) === pre(t.ids[1]);
+    const startThresh = threshOf(prePts);
+    // Stół poniżej progu wejściowego nie może go podbić: po ID ma najwyżej tyle, ile próg wynosi już teraz.
+    const scores = [...new Set(tables.filter((t) => isMirror(t) && pre(t.ids[0]) >= startThresh && t.state !== 'played')
+        .map((t) => pre(t.ids[0])))].sort((x, y) => x - y);
+    if (!scores.length) return idle('no_mirrors');
+
+    /** Ile osób z otwartego stołu poza lustrami skończy na >= band: najmniej i najwięcej. */
+    const climbRange = (t, band) => {
+        const [p1, p2] = t.ids.map(pre);
+        const counts = [[3, 0], [0, 3], [1, 1]].map(([g1, g2]) => (p1 + g1 >= band ? 1 : 0) + (p2 + g2 >= band ? 1 : 0));
+        return { min: Math.min(...counts), max: Math.max(...counts) };
+    };
+    const analyse = (score) => {
+        const band = score + 1;
+        const mirrors = tables.filter((t) => isMirror(t) && pre(t.ids[0]) === score);
+        const open = mirrors.filter((t) => t.state === 'open');
+        const locked = mirrors.filter((t) => t.state === 'locked_id');
+        const others = tables.filter((t) => t.state === 'open' && !mirrors.includes(t));
+        const moving = new Set([...open, ...locked, ...others].flatMap((t) => t.ids));
+        let fixed = 0;
+        for (const [k, v] of ptsById) if (!moving.has(k) && v >= band) fixed++;
+        const ranges = others.map((t) => climbRange(t, band));
+        const sum = (key) => ranges.reduce((acc, r) => acc + r[key], 0);
+        const flex = open.length + locked.length;
+        const needed = (climbers) => {
+            const k = Math.max(0, fixed + 2 * flex + climbers - (size - 1));
+            return k <= flex ? k : null;
+        };
+        return { score, band, mirrors, open, locked, others, ranges, fixed, flex, worst: needed(sum('max')), best: needed(sum('min')) };
+    };
+    // Najniższy próg, który da się jeszcze utrzymać; gdy żaden, zostajemy przy pierwszym.
+    const analysed = scores.map(analyse);
+    const pick = analysed.find((x) => x.best != null) || analysed[0];
+    const { score: mirrorScore, band: bandPts, open, locked, others, ranges, flex } = pick;
+    const played = pick.mirrors.length - flex;
+
+    /** Punkty na koniec rundy, gdy z luster S na S zagra playCount stołów, a stoły z dołu dołożą najwięcej osób. */
+    const project = (playCount) => {
+        const m = new Map(ptsById);
+        [...open, ...locked].forEach((t, i) => {
+            const plays = i < playCount;
+            m.set(t.ids[0], mirrorScore + (plays ? 3 : 1));
+            m.set(t.ids[1], mirrorScore + (plays ? 0 : 1));
+        });
+        others.forEach((t, i) => {
+            const [p1, p2] = t.ids.map(pre);
+            const outcomes = [[3, 0], [0, 3], [1, 1]];
+            const best = outcomes.find(([g1, g2]) =>
+                (p1 + g1 >= bandPts ? 1 : 0) + (p2 + g2 >= bandPts ? 1 : 0) === ranges[i].max);
+            m.set(t.ids[0], p1 + best[0]);
+            m.set(t.ids[1], p2 + best[1]);
+        });
+        return m;
+    };
+    const ifAllId = project(0);
+    const ifAllPlay = project(flex);
+    const projectedThreshIfAllId = threshOf(ifAllId);
+    const projectedThreshIfAllPlay = threshOf(ifAllPlay);
+    const minTablesMustPlay = pick.worst;
+    const climbing = others.filter((t, i) => ranges[i].max > t.ids.filter((k) => pre(k) >= bandPts).length);
 
     return {
         cutSize: size,
-        relevant: mirrorTables > 0,
-        reason: mirrorTables > 0 ? 'ok' : 'no_mirrors',
+        relevant: true,
+        reason: 'ok',
+        totalRounds,
         currentThresh,
         currentInvites,
+        startThresh,
         mirrorScore,
         bandPts,
-        lockedIdTables,
-        openMirrorTables,
-        mirrorTables,
-        climberTables: climberTables.length,
-        maxClimbersToBand,
-        geBandNow,
-        geBandIfAllId,
-        geBandIfAllPlay,
+        lockedIdTables: locked.length,
+        openMirrorTables: open.length,
+        playedMirrorTables: played,
+        mirrorTables: flex,
+        climberTables: climbing.length,
+        maxClimbersToBand: climbing.reduce((acc, t) => acc + ranges[others.indexOf(t)].max, 0),
+        geBandNow: countGe(ptsById, bandPts),
+        geBandIfAllId: countGe(ifAllId, bandPts),
+        geBandIfAllPlay: countGe(ifAllPlay, bandPts),
         minTablesMustPlay,
-        minPeopleMustPlay,
-        minAchievableSoftCut,
-        canReachMinSoftCut,
+        minTablesBestCase: pick.best,
+        minPeopleMustPlay: minTablesMustPlay == null ? null : minTablesMustPlay * 2,
+        minAchievableSoftCut: projectedThreshIfAllPlay,
+        canReachMinSoftCut: minTablesMustPlay != null && projectedThreshIfAllPlay < projectedThreshIfAllId,
         projectedThreshIfAllId,
         projectedThreshIfAllPlay,
-        projectedInvitesIfAllId: softInvitesOf(ifAllId),
-        projectedInvitesIfAllPlay: softInvitesOf(ifAllPlay),
-        tables: tables.map((t) => ({
+        projectedInvitesIfAllId: countGe(ifAllId, projectedThreshIfAllId),
+        projectedInvitesIfAllPlay: countGe(ifAllPlay, projectedThreshIfAllPlay),
+        roundOver: tables.every((t) => t.state !== 'open'),
+        tables: pick.mirrors.map((t) => ({
             table: t.table,
             state: t.state,
-            players: t.players.map((p) => p.name)
+            players: t.ids.map((k) => nameById.get(k) || `#${k}`)
         }))
     };
 }
@@ -6979,7 +7024,15 @@ function buildSoftCutIdInflationWarnings(info) {
 
     // Locked IDs cannot be undone — only open mirrors can still deliver W/L.
     if (open > 0 && locked > 0 && (must == null || must > 0)) {
-        if (must == null || must > open) {
+        const best = info.minTablesBestCase;
+        if (best != null && best <= open && (must == null || must > open)) {
+            warnings.push({
+                id: 'depends_on_climbers',
+                severity: 'warn',
+                short: `Padło już ${locked} ID, a otwartych stołów ${band} na ${band} jest ${open}. Próg ${minCut} zostanie tylko wtedy, gdy zagra ich co najmniej ${best} i stoły z dołu dołożą mało osób.`,
+                fold: false
+            });
+        } else if (must == null || must > open) {
             warnings.push({
                 id: 'cut_decided_above',
                 severity: 'alert',
@@ -7018,11 +7071,15 @@ function formatSoftCutIdInflationHtml(info, { alwaysShow = false } = {}) {
     // Empty / waiting state — still visible when soft cut is on, so the tool isn't "buried".
     if (!info || !info.relevant) {
         if (!alwaysShow) return '';
+        const idleText = {
+            not_last_round: `Ile stołów musi grać, policzę w ostatniej rundzie Swissa (R${info?.totalRounds}). Wcześniej ID nie decydują jeszcze o progu.`,
+            swiss_over: `Swiss skończony. Soft cut: ${info?.currentThresh} pkt, ${info?.currentInvites} osób.`
+        }[info?.reason] || 'Czekam na lustrzane stoły na bubble.';
         return `
             <div id="softEucPlayHintCard" class="soft-euc-play-hint soft-euc-play-hint--idle">
                 <div class="soft-euc-play-hint__eyebrow">Soft EUC</div>
                 <div class="soft-euc-play-hint__title">Minimalny soft cut</div>
-                <div class="soft-euc-play-hint__answer">Czekam na lustrzane stoły na bubble.</div>
+                <div class="soft-euc-play-hint__answer">${escapeHtml(idleText)}</div>
             </div>
         `;
     }
@@ -7038,14 +7095,32 @@ function formatSoftCutIdInflationHtml(info, { alwaysShow = false } = {}) {
     const warningsHtml = formatSoftCutIdInflationWarningsHtml(warnings);
     let headline;
     let riskTone = 'ok';
-    if (must == null) {
+    const played = Number(info.playedMirrorTables) || 0;
+    const allMirrors = info.mirrorTables + played;
+    if (info.roundOver) {
+        const held = must === 0;
+        riskTone = held ? 'ok' : 'warn';
+        const result = `Runda skończona: soft cut ${info.currentThresh} pkt, ${info.currentInvites} osób.`;
+        if (held) headline = `${result} Z ${allMirrors} stołów ${band} na ${band} zagrało ${played} i to wystarczyło, żeby nie podbić progu ponad ${band}.`;
+        else if (must == null) headline = `${result} Progu ${band} nie dało się utrzymać, nawet gdyby zagrały wszystkie stoły ${band} na ${band} (${allMirrors}).`;
+        else headline = `${result} Żeby zostało ${band}, musiało grać ≥ ${must + played} z ${allMirrors} stołów ${band} na ${band} (${(must + played) * 2} osób), a zagrało ${played}.`;
+    } else if (info.openMirrorTables === 0 && must !== 0) {
+        headline = `Wszystkie stoły ${band} na ${band} są skończone (ID: ${info.lockedIdTables}, zagrało: ${played}). `
+            + (info.minTablesBestCase === 0
+                ? `Próg ${band} zostanie tylko wtedy, gdy stoły z dołu dołożą mało osób na ≥${high}.`
+                : `Progu ${band} nie da się już utrzymać.`);
+        riskTone = 'warn';
+    } else if (must == null) {
         headline = `Te ${info.mirrorTables} lustrzane stoły same nie zbiją soft progu — nawet gdyby wszystkie grały, próg zostaje przy ${minCut} pkt (za mało, by zejść poniżej Top ${cut} na ≥${high}).`;
         riskTone = 'warn';
     } else if (must === 0) {
         headline = `Soft próg EUC nie zależy już od tych ID — 0 stołów musi grać. Minimalny soft cut z tych mirorów: ${minCut} pkt.`;
         riskTone = 'ok';
     } else {
-        headline = `Żeby złapać najszerszy soft cut (${minCut} pkt): ≥ ${must} stołów (${people} osób) na ${band} pkt musi GRAĆ (W/L, nie ID) — z ${info.mirrorTables} lustrzanych.`;
+        headline = `Żeby złapać najszerszy soft cut (${minCut} pkt): ≥ ${must} stołów (${people} osób) na ${band} pkt musi GRAĆ (W/L, nie ID) — z ${info.mirrorTables} lustrzanych.`
+            + (played ? ` Zagrało już ${played}, to liczba kolejnych.` : '')
+            + (info.minTablesBestCase != null && info.minTablesBestCase < must
+                ? ` Wystarczy ${info.minTablesBestCase}, jeśli stoły z dołu dołożą najmniej osób.` : '');
         riskTone = 'warn';
     }
     if (warnings.some((w) => w.severity === 'alert')) riskTone = 'warn';
@@ -7061,7 +7136,9 @@ function formatSoftCutIdInflationHtml(info, { alwaysShow = false } = {}) {
     const minCutStat = must == null
         ? `${minCut} pkt <span class="soft-euc-play-hint__stat-note">(tych mirorów nie starczy)</span>`
         : `${minCut} pkt`;
-    const playStat = must == null
+    const playStat = info.roundOver
+        ? (must == null ? `zagrało ${played} z ${allMirrors}` : `≥ ${must + played} stołów, zagrało ${played}`)
+        : must == null
         ? `niedostępne z tych ${info.mirrorTables} stołów`
         : (must === 0
             ? `0 stołów / 0 osób`
@@ -7085,7 +7162,7 @@ function formatSoftCutIdInflationHtml(info, { alwaysShow = false } = {}) {
                     <div class="soft-euc-play-hint__stat-value">${minCutStat}</div>
                 </div>
                 <div class="soft-euc-play-hint__stat">
-                    <div class="soft-euc-play-hint__stat-label">Musi grać</div>
+                    <div class="soft-euc-play-hint__stat-label">${info.roundOver ? 'Musiało grać' : 'Musi grać'}</div>
                     <div class="soft-euc-play-hint__stat-value" style="color: ${riskTone === 'warn' ? '#f59e0b' : '#34d399'};">${playStat}</div>
                 </div>
             </div>
@@ -7271,7 +7348,7 @@ function renderCutLineBreakdownPanel(liveStandings, cutSize, cutRule, activeRoun
     const softEucCut = softEucMode ? SOFT_EUC_CONTINENTALS_CUT : cutSize;
     const wantSoftInflation = softEucMode || cutRule === 'soft';
     const inflation = wantSoftInflation
-        ? calculateSoftCutIdInflation(liveStandings, pairings, softEucCut)
+        ? calculateSoftCutIdInflation(liveStandings, pairings, softEucCut, { activeRound, totalRounds })
         : null;
     const inflationHtml = wantSoftInflation
         ? formatSoftCutIdInflationHtml(inflation, { alwaysShow: softEucMode })
@@ -7426,9 +7503,101 @@ function generateTopCutBracket(liveStandings, cutSize = 8) {
     return { bracketSize, pairings };
 }
 
-function detectActualTopCutInfo(roundsMatches, liveStandings = [], standingsMap = null) {
+/** Dokładna kolejność po Swissie policzona z samych wyników; null bez pełnej historii. GW% nie znamy, remis OMW% jest praktycznie niemożliwy. */
+function getSwissOrderFromHistory(data, swissRounds) {
+    const hist = buildOpponentHistory(data, swissRounds);
+    if (!hist) return null;
+    const core = getTieSimCore();
+    const gain = { WIN: 3, BYE: 3, TIE: 1 };
+    const pts = new Map();
+    hist.forEach((h, id) => pts.set(id, h.rounds.reduce((acc, r) => acc + (gain[r.outcome] || 0), 0)));
+    const omw = new Map();
+    hist.forEach((h, id) => omw.set(id, h.opponents.length
+        ? h.opponents.reduce((acc, o) => acc + core.matchWinPct(pts.get(o), hist.get(o).played), 0) / h.opponents.length
+        : 0));
+    return [...hist.keys()].sort((a, b) => pts.get(b) - pts.get(a) || omw.get(b) - omw.get(a));
+}
+
+/** Mecze rund Top Cutu: pełne z serwera albo odtworzone ze skrótu historii. */
+function getTopCutRounds(data, swissRounds) {
+    const out = {};
+    for (let r = swissRounds + 1; r <= resolveActiveRound(data); r++) {
+        let list = matchOfRound(data, r);
+        if (!list.length && r === resolveActiveRound(data)) list = getActivePairingsList(data);
+        const packed = data?.opponentHistory?.rounds?.[r];
+        if (!list.length && Array.isArray(packed)) {
+            // Serwer zapisuje pary po numerze stołu.
+            for (let i = 0; i + 2 < packed.length; i += 3) {
+                const [a, b, code] = packed.slice(i, i + 3);
+                if (!b) continue;
+                list.push({
+                    table_number: i / 3 + 1,
+                    status: 'COMPLETE',
+                    players: [a, b],
+                    winning_player: code === 1 ? a : (code === 2 ? b : null)
+                });
+            }
+        }
+        if (list.length) out[r] = list;
+    }
+    return out;
+}
+
+/**
+ * Top Cut znany z numeru rundy (> Swiss). Seedy pochodzą z par pierwszej rundy pucharowej albo z tabeli
+ * po odjęciu punktów za wygrane w pucharze, bo Play Hub dolicza je do tabeli.
+ */
+function detectTopCutFromRounds(data, standingsMap) {
+    const api = getTopCutPredictApi();
+    if (!api || !data || data.dataSource === 'melee') return null;
+    const swissRounds = getSwissRoundsForTopCut(data);
+    const activeRound = resolveActiveRound(data);
+    if (!swissRounds || activeRound <= swissRounds) return null;
+    const rounds = getTopCutRounds(data, swissRounds);
+    const standings = data.standings?.standings || [];
+    const found = api.resolveCutSeeds({
+        standings, rounds, swissRounds, activeRound, standingsRound: data.standingsRound,
+        swissOrder: getSwissOrderFromHistory(data, swissRounds)
+    });
+    if (!found) return null;
+
+    const swissSeedsByPlayerId = new Map();
+    const playersBySwissSeed = new Map();
+    found.ids.forEach((id, i) => {
+        const row = standings.find((p) => String(p.player?.id ?? p.id) === String(id));
+        swissSeedsByPlayerId.set(String(id), i + 1);
+        playersBySwissSeed.set(i + 1, {
+            id: row?.player?.id ?? id,
+            seed: i + 1,
+            name: row ? formatStandingsPlayerName(row) : (standingsMap?.get(String(id))?.name || `Gracz #${id}`),
+            points: row?.match_points ?? 0,
+            omwp: Number(((row?.opponent_match_win_percentage || 0) * 100).toFixed(1)),
+            raw: row || null
+        });
+    });
+    return {
+        isTopCutActive: true,
+        firstElimRoundNum: swissRounds + 1,
+        actualBracketSize: found.ids.length,
+        approxSeeds: found.approx,
+        cutRounds: rounds,
+        swissSeedsByPlayerId,
+        playersBySwissSeed
+    };
+}
+
+function detectActualTopCutInfo(roundsMatches, liveStandings = [], standingsMap = null, data = null) {
     if (!roundsMatches || typeof roundsMatches !== 'object') {
         return { isTopCutActive: false };
+    }
+    const source = data || (latestData?.roundsMatches === roundsMatches ? latestData : null);
+    if (source && source.dataSource !== 'melee') {
+        const known = detectTopCutFromRounds(source, standingsMap);
+        if (known) return known;
+        // Runda Swiss: kilka stołów w małym turnieju to jeszcze nie puchar.
+        if (Number(source.totalRounds) > 0 && resolveActiveRound(source) <= getSwissRoundsForTopCut(source)) {
+            return { isTopCutActive: false };
+        }
     }
     const rNums = Object.keys(roundsMatches)
         .map(Number)
@@ -7516,6 +7685,7 @@ function buildFullTopCutBracketTree(liveStandings, cutSize = 8, roundsMatches = 
 
     const mapToUse = standingsMap || buildStandingsMap(liveStandings);
     const topCutInfo = detectActualTopCutInfo(roundsMatches, liveStandings, mapToUse);
+    if (topCutInfo.cutRounds) roundsMatches = topCutInfo.cutRounds;
 
     const seedsOrder = getBracketSeedOrder(cutSize);
     const bracketSize = seedsOrder.length;
@@ -7553,13 +7723,26 @@ function buildFullTopCutBracketTree(liveStandings, cutSize = 8, roundsMatches = 
         };
     };
 
-    const evaluateRealMatch = (realMatch, playerA, playerB) => {
+    // Nie mamy wyników tej rundy, ale jeden z graczy gra w późniejszej: to on wygrał.
+    const laterPlayers = Object.keys(topCutInfo.cutRounds || {}).map((r) => ({
+        round: Number(r),
+        ids: new Set(topCutInfo.cutRounds[r].flatMap((m) => [0, 1].map((i) => String(matchSlotPlayerId(m, i)))))
+    }));
+    const evaluateRealMatch = (realMatch, playerA, playerB, roundNum = null) => {
+        if (!realMatch && roundNum && playerA && playerB) {
+            const later = laterPlayers.filter((x) => x.round > roundNum);
+            const inA = later.some((x) => x.ids.has(String(playerA.id)));
+            const inB = later.some((x) => x.ids.has(String(playerB.id)));
+            if (inA !== inB) {
+                return { isCompleted: true, isInProgress: false, scoreA: null, scoreB: null, winnerSlot: inA ? 'A' : 'B', winnerPlayer: inA ? playerA : playerB };
+            }
+        }
         if (!realMatch) return { isCompleted: false, isInProgress: false, scoreA: null, scoreB: null, winnerSlot: null, winnerPlayer: null };
         const p1 = resolvePlayer(getMatchParticipant(realMatch, 1), mapToUse);
         const p2 = resolvePlayer(getMatchParticipant(realMatch, 2), mapToUse);
         const { score1, score2, hasScore, winnerId } = getMatchScores(realMatch);
         const statusRaw = (realMatch.status || realMatch.state || '').toUpperCase();
-        const isCompleted = statusRaw === 'COMPLETE' || statusRaw === 'FINISHED' || statusRaw === 'COMPLETED' || winnerId != null || hasScore;
+        const isCompleted = isMatchComplete(realMatch);
         const isInProgress = !isCompleted && (statusRaw === 'IN_PROGRESS' || statusRaw === 'STARTED' || Boolean(p1 && p2));
 
         const p1MatchesA = playerA && p1 && String(p1.id) === String(playerA.id);
@@ -7614,7 +7797,7 @@ function buildFullTopCutBracketTree(liveStandings, cutSize = 8, roundsMatches = 
                     }) || null;
                 }
 
-                const outcome = evaluateRealMatch(realMatch, slotA, slotB);
+                const outcome = evaluateRealMatch(realMatch, slotA, slotB, realRoundNum);
                 const playDrawSlot = (!slotA || !slotB) ? 'A' : (slotA.seed <= slotB.seed ? 'A' : 'B');
                 const projectedWinnerSlot = outcome.winnerSlot || playDrawSlot;
                 const projectedWinnerPlayer = projectedWinnerSlot === 'A' ? slotA : slotB;
@@ -7690,7 +7873,7 @@ function buildFullTopCutBracketTree(liveStandings, cutSize = 8, roundsMatches = 
                     }
                 }
 
-                const outcome = evaluateRealMatch(realMatch, slotA, slotB);
+                const outcome = evaluateRealMatch(realMatch, slotA, slotB, realRoundNum);
                 const playDrawSlot = (!slotA || !slotB) ? 'A' : (slotA.seed <= slotB.seed ? 'A' : 'B');
                 const projectedWinnerSlot = outcome.winnerSlot || playDrawSlot;
                 const projectedWinnerPlayer = projectedWinnerSlot === 'A' ? slotA : slotB;
@@ -8458,18 +8641,14 @@ function buildTopCutPrediction(data) {
     // Melee po starcie pucharu nadal zgłasza ostatnią rundę Swiss, więc wyników Top Cutu nie znamy.
     if (isMelee && data.phase === 'topcut') return { status: 'unavailable' };
 
-    const rounds = {};
-    Object.keys(data.roundsMatches || {}).forEach((r) => {
-        const entry = data.roundsMatches[r];
-        rounds[r] = extractPairingsList(entry?.matches || entry);
-    });
     const activeRound = resolveActiveRound(data);
-    if (!rounds[activeRound]?.length) rounds[activeRound] = getActivePairingsList(data);
+    const rounds = getTopCutRounds(data, getSwissRoundsForTopCut(data));
 
     const state = api.resolveTopCutState({
         standings: data.standings?.standings || [],
         rounds,
         swissRounds: getSwissRoundsForTopCut(data),
+        swissOrder: getSwissOrderFromHistory(data, getSwissRoundsForTopCut(data)),
         activeRound,
         standingsRound: data.standingsRound,
         isCompleted: Boolean(data.isCompleted || data.displayStatus === 'complete'),
@@ -8636,6 +8815,8 @@ if (typeof module !== 'undefined' && module.exports) {
         getDefaultTotalRounds,
         getApiTotalRounds,
         getEffectiveTotalRounds,
+        isMatchComplete,
+        buildOpponentHistory,
         projectEndOfSwissCutBubble,
         countCompletedPairings,
         getFormatSwissRoundsForActiveMode,

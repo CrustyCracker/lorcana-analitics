@@ -1,6 +1,6 @@
 /* Web Worker: Monte Carlo tie simulation off the main thread */
 /* global LorcanaTieSim */
-importScripts('tie-sim-core.js');
+importScripts('tie-sim-core.js' + self.location.search);
 
 self.onmessage = function (event) {
     const msg = event.data || {};

@@ -118,13 +118,10 @@
         if (!count || !(count === 1 || isPowerOfTwo(count)) || current.some((m) => idsOf(m).length !== 2)) {
             return { status: 'unavailable' };
         }
-        const { seeds, approx } = resolveSeeds({ rows, rounds, swissRounds, activeRound, standingsRound, current });
+        const { seeds, approx } = resolveSeeds({ rows, rounds, swissRounds, activeRound, standingsRound, current, swissOrder: input.swissOrder });
         if (!seeds) return { status: 'unavailable' };
 
-        // Stół i gra w następnej rundzie ze zwycięzcą stołu (liczba stołów + 1 - i).
-        const order = count === 1 ? [1] : bracketOrder(count);
-        const matches = order.map((n) => {
-            const m = current[n - 1];
+        const matches = bracketSort(current, seeds, count * 2 ** (activeRound - swissRounds)).map((m) => {
             const [x, y] = idsOf(m).map((id) => ({ id, seed: seeds.get(String(id)) }));
             const [a, b] = x.seed <= y.seed ? [x, y] : [y, x];
             return { a, b, winnerId: isDone(m) ? (m.winning_player ?? null) : null };
@@ -133,29 +130,44 @@
         return { status: finished ? 'finished' : 'ready', size: count * 2, paired: true, approxSeeds: approx, matches };
     }
 
-    function resolveSeeds({ rows, rounds, swissRounds, activeRound, standingsRound, current }) {
+    /**
+     * Mecze rundy w kolejności drabinki. Decydują seedy, a nie numer stołu: na DLC z grudnia 2026
+     * mecz 4-5 grał na stole 3, a 3-6 na 4. Gdy seedy do drabinki nie pasują, zostaje układ stołów.
+     */
+    function bracketSort(current, seeds, size) {
+        const count = current.length;
+        if (count === 1) return current;
+        const block = size / count;
+        const place = new Map((isPowerOfTwo(size) ? bracketOrder(size) : []).map((seed, i) => [seed, Math.floor(i / block)]));
+        const out = new Array(count);
+        for (const m of current) {
+            const [x, y] = idsOf(m).map((id) => place.get(seeds.get(String(id))));
+            if (x == null || x !== y || out[x]) return bracketOrder(count).map((n) => current[n - 1]);
+            out[x] = m;
+        }
+        return out;
+    }
+
+    /** swissOrder: id wszystkich graczy w dokładnej kolejności po Swissie, jeśli znamy pełną historię. */
+    function resolveSeeds({ rows, rounds, swissRounds, activeRound, standingsRound, current, swissOrder }) {
         const seeds = new Map();
         const first = byTable(rounds[swissRounds + 1] || []);
         const wanted = current.flatMap(idsOf).map(String);
         const complete = () => wanted.every((id) => seeds.has(id));
+        const paired = first.length > 0 && first.every((m) => idsOf(m).length === 2);
+
+        if (swissOrder) {
+            const inCut = paired ? new Set(first.flatMap(idsOf).map(String)) : null;
+            swissOrder.map(String).filter((id) => !inCut || inCut.has(id)).forEach((id, i) => seeds.set(id, i + 1));
+            if (complete()) return { seeds, approx: false };
+        }
+        seeds.clear();
 
         if (standingsRound === swissRounds && activeRound === swissRounds + 1) {
             // Kolejność wśród grających: ktoś z Top 8 mógł zrezygnować i wpuścić następnego.
             rows.filter((r) => wanted.includes(String(r.id))).forEach((r, i) => seeds.set(String(r.id), i + 1));
             if (complete()) return { seeds, approx: false };
         }
-        seeds.clear();
-        if (first.length && first.every((m) => idsOf(m).length === 2)) {
-            first.forEach((m, i) => {
-                const [high, low] = idsOf(m);
-                seeds.set(String(high), i + 1);
-                seeds.set(String(low), first.length * 2 - i);
-            });
-            if (complete()) return { seeds, approx: false };
-        }
-
-        // Brak pierwszej rundy pucharowej w danych: odejmij punkty zdobyte w Top Cucie i ustaw tabelę od nowa.
-        seeds.clear();
         const cutWins = new Map();
         for (let r = swissRounds + 1; r <= activeRound; r++) {
             (rounds[r] || []).forEach((m) => {
@@ -165,11 +177,50 @@
                 });
             });
         }
-        rows.map((r) => ({ id: String(r.id), omw: r.omw, points: r.points - 3 * (cutWins.get(String(r.id)) || 0) }))
+        const swissPoints = new Map(rows.map((r) => [String(r.id), r.points - 3 * (cutWins.get(String(r.id)) || 0)]));
+
+        seeds.clear();
+        if (paired) {
+            // Wyżej rozstawiony jest w parze pierwszy; pary ustawiamy po jego punktach, remis rozstrzyga numer stołu.
+            const pts = (m) => swissPoints.get(String(idsOf(m)[0])) || 0;
+            [...first].sort((x, y) => pts(y) - pts(x)).forEach((m, i) => {
+                const [high, low] = idsOf(m);
+                seeds.set(String(high), i + 1);
+                seeds.set(String(low), first.length * 2 - i);
+            });
+            if (complete()) return { seeds, approx: false };
+        }
+
+        // Brak pierwszej rundy pucharowej w danych: odejmij punkty zdobyte w Top Cucie i ustaw tabelę od nowa.
+        seeds.clear();
+        rows.map((r) => ({ id: String(r.id), omw: r.omw, points: swissPoints.get(String(r.id)) }))
             .sort((a, b) => b.points - a.points || b.omw - a.omw)
             .forEach((r, i) => seeds.set(r.id, i + 1));
         return complete() ? { seeds, approx: true } : { seeds: null, approx: true };
     }
 
-    return { SEED_EXPONENT, winProbability, bracketOrder, predictBracket, resolveTopCutState };
+    /**
+     * Gracze całego Top Cutu w kolejności rozstawienia (ids[0] = seed 1), także ci, którzy już odpadli.
+     * null, gdy z danych nie wynika rozmiar drabinki.
+     */
+    function resolveCutSeeds(input) {
+        const { standings, rounds = {}, swissRounds, activeRound } = input;
+        const standingsRound = Number(input.standingsRound) || 0;
+        const current = byTable(rounds[activeRound] || []);
+        const count = current.length;
+        const size = count * 2 ** (activeRound - swissRounds);
+        if (!count || !isPowerOfTwo(size) || size > 128 || current.some((m) => idsOf(m).length !== 2)) return null;
+        const rows = rankedRows(standings);
+        const { seeds, approx } = resolveSeeds({ rows, rounds, swissRounds, activeRound, standingsRound, current, swissOrder: input.swissOrder });
+        if (!seeds) return null;
+        const order = [...seeds].sort((a, b) => a[1] - b[1]).map(([id]) => id);
+        // Kto jeszcze gra, na pewno był w Top Cucie, nawet jeśli przybliżona tabela stawia go niżej.
+        const playing = new Set(current.flatMap(idsOf).map(String));
+        const others = order.filter((id) => !playing.has(id)).slice(0, size - playing.size);
+        const keep = new Set([...playing, ...others]);
+        const ids = order.filter((id) => keep.has(id));
+        return ids.length === size ? { ids, approx } : null;
+    }
+
+    return { SEED_EXPONENT, winProbability, bracketOrder, predictBracket, resolveTopCutState, resolveCutSeeds };
 });
