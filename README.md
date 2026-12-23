@@ -23,7 +23,7 @@ Aplikacja nie tylko prezentuje oficjalną i dynamiczną tabelę wyników live, a
    - [Dynamiczna ewolucja OMWP w czasie](#3-dynamiczna-ewolucja-omwp-w-czasie)
    - [Psychologia graczy: Intentional Draw (ID) na wysokich stołach](#4-psychologia-graczy-intentional-draw-id-na-wysokich-stołach)
 4. [Obliczanie Najlepszej Strategii na 2 i 3 Rundy do Przodu](#-obliczanie-najlepszej-strategii-na-2-i-3-rundy-do-przodu)
-   - [Projekcja progu wejścia (Projected Bubble Score)](#projekcja-progu-wejścia-projected-bubble-score)
+   - [Przewidywany cut (`forecast.js`)](#przewidywany-cut-forecastjs)
    - [Analiza ścieżek wielorundowych (Multi-Round Scenarios)](#analiza-ścieżek-wielorundowych-multi-round-scenarios)
    - [Drzewo decyzyjne i rekomendacje taktyczne](#drzewo-decyzyjne-i-rekomendacje-taktyczne)
 5. [Teoria Gier: Wzajemna Analiza Stołu i Asymetria ID](#-teoria-gier-wzajemna-analiza-stołu-i-asymetria-id)
