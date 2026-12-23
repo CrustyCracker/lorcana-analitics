@@ -482,10 +482,10 @@
             <div><h4 class="sub-title">Kolory</h4><ul class="meta-list">${[...singles.values()].sort((a, b) => b.n - a.n).map((x) => row(app.renderInkBadgesHtml([x.ink]), x.ink.name || x.ink.key, x.n, (100 * x.n) / s.known, `background:${app.resolveInkHex(x.ink)}`)).join('')}</ul></div></div>`;
     }
 
-    // ----- best offy: najlepszy wynik każdej dwukolorowej talii -----
+    // ----- best offy: najlepszy wynik każdej dwukolorowej talii, tylko na DLC (nie na Set Champach) -----
     function bestOffsOf(data) {
         const d = S.d && S.data === data ? S.d : toState(data);
-        if (!d || data.hasInkPairings === false) return null;
+        if (!d || data.hasInkPairings === false || !isDlcEvent(data) || /set\s*champ/i.test(data.eventName || '')) return null;
         const { inks, decks } = stagesOf(data);
         // W swissie liczą się wyniki trwającej rundy (jak w tabeli na żywo), w top cucie i po turnieju oficjalne miejsca.
         const official = d.topCut || d.completed;

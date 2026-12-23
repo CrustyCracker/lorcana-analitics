@@ -99,6 +99,21 @@ describe('domyślny cut', () => {
     });
 });
 
+describe('best offy', () => {
+    it('tylko na DLC, na Set Champie tabelki nie ma, nawet gdy są kolory', () => {
+        const inks = [{ key: 'amber', name: 'Amber' }, { key: 'steel', name: 'Steel' }];
+        const shown = (eventName, mode) => {
+            const { els } = dom();
+            event({ name: eventName, mode });
+            const standings = r15.standings.standings.map((x) => ({ ...x, inks }));
+            LiveCut.renderBestOffs({ ...r15, eventName, standings: { standings } });
+            return !els.get('bestOffsSection').hidden && /best-table/.test(els.get('bestOffsRoot').innerHTML);
+        };
+        assert.deepEqual([shown('DLC London: Main Event 1', 'MAIN1'), shown('Disney Lorcana Challenge - Friday Main Event 1', 'custom')], [true, true]);
+        assert.deepEqual([shown('Hyperia City Set Championship', 'custom'), shown('Set Championship', 'MAIN1'), shown('Local cup', 'custom')], [false, false, false]);
+    });
+});
+
 describe('strony', () => {
     it('strona główna i /tests mają te same skrypty i panele', () => {
         for (const html of [read('index.html'), read('tests/index.html')]) {
