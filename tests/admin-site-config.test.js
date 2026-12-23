@@ -5,10 +5,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const PHP = process.env.PHP_BIN
-    || (fs.existsSync('C:\\xampp\\php\\php.exe') ? 'C:\\xampp\\php\\php.exe' : 'php');
+const { PHP, skipWithoutPhp } = require('./php-bin.js');
 
-describe('Admin site_config (PHP)', () => {
+describe('Admin site_config (PHP)', { skip: skipWithoutPhp }, () => {
     it('loads defaults and persists activeEventId + algorithm + cut/rounds', () => {
         const tmpDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lorcana-cfg-'));
         const script = `

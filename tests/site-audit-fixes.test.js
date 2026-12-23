@@ -1,5 +1,6 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const { PHP, skipWithoutPhp } = require('./php-bin.js');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
@@ -187,15 +188,10 @@ describe('Site audit fixes (player count / activeRound 0 / panel clear)', () => 
     });
 });
 
-describe('PHP lorcana_resolve_player_count', () => {
+describe('PHP lorcana_resolve_player_count', { skip: skipWithoutPhp }, () => {
     it('prefers starting_player_count and standings length over registered=1', () => {
         const fs = require('node:fs');
         const os = require('node:os');
-        const phpBinCandidates = [
-            process.env.PHP_BIN,
-            'C:\\xampp\\php\\php.exe',
-            'php'
-        ].filter(Boolean);
         const fetchLib = path.join(__dirname, '..', 'lib', 'playhub_fetch.php').replace(/\\/g, '/');
         const phpScript = `<?php
 require_once '${fetchLib}';
@@ -210,15 +206,9 @@ echo "ok\\n";
         fs.writeFileSync(tmp, phpScript, 'utf8');
         let result = null;
         try {
-            for (const bin of phpBinCandidates) {
-                result = spawnSync(bin, [tmp], { encoding: 'utf8' });
-                if (!(result.error && result.error.code === 'ENOENT')) break;
-            }
+            result = spawnSync(PHP, [tmp], { encoding: 'utf8' });
         } finally {
             try { fs.unlinkSync(tmp); } catch (e) {}
-        }
-        if (result && result.error && result.error.code === 'ENOENT') {
-            assert.fail('php binary not found (tried XAMPP + PATH)');
         }
         assert.equal(result.status, 0, result.stderr || result.stdout);
         assert.match(result.stdout || '', /ok/);

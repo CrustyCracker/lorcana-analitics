@@ -4,12 +4,15 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const { PHP, skipWithoutPhp } = require('./php-bin.js');
 
-const PHP_BIN = 'c:\\xampp\\php\\php.exe';
-const WEBHOOK_SCRIPT = path.join(__dirname, '..', 'webhook.php');
-const SECRET_FILE = path.join(__dirname, '..', 'webhook_secret.txt');
-const SUBS_FILE = path.join(__dirname, '..', 'marketplace_subscriptions.json');
-const LOG_FILE = path.join(__dirname, '..', 'webhook_log.json');
+// Kopia w folderze tymczasowym: webhook.php trzyma sekret, subskrypcje i logi obok siebie,
+// a testy je nadpisują i kasują. W folderze projektu zniszczyłyby prawdziwe pliki.
+const ROOT = path.join(__dirname, '..');
+const SANDBOX = path.join(os.tmpdir(), `lorcana-webhook-${process.pid}`);
+const WEBHOOK_SCRIPT = path.join(SANDBOX, 'webhook.php');
+const SECRET_FILE = path.join(SANDBOX, 'webhook_secret.txt');
 
 const TEST_SECRET = 'lorcana_test_secret_key_12345';
 
@@ -21,7 +24,9 @@ function callWebhook({ method = 'GET', queryString = '', headers = {}, body = ''
         CONTENT_LENGTH: Buffer.byteLength(body, 'utf8').toString(),
         CONTENT_TYPE: 'application/json',
         REMOTE_ADDR: '127.0.0.1',
-        GITHUB_MARKETPLACE_WEBHOOK_SECRET: TEST_SECRET
+        GITHUB_MARKETPLACE_WEBHOOK_SECRET: TEST_SECRET,
+        // Fikcyjny adres: żaden test nie wysyła zdarzenia push, więc nic się nie wdraża.
+        LORCANA_OVH_DEPLOY_URL: 'https://deploy.example.invalid/hook'
     };
 
     for (const [key, val] of Object.entries(headers)) {
@@ -29,7 +34,7 @@ function callWebhook({ method = 'GET', queryString = '', headers = {}, body = ''
         env[headerKey] = val;
     }
 
-    const res = spawnSync(PHP_BIN, [WEBHOOK_SCRIPT], {
+    const res = spawnSync(PHP, [WEBHOOK_SCRIPT], {
         env,
         input: body,
         encoding: 'utf8'
@@ -53,21 +58,17 @@ function callWebhook({ method = 'GET', queryString = '', headers = {}, body = ''
     };
 }
 
-describe('GitHub Marketplace Webhook Handler (webhook.php) Tests', () => {
+describe('GitHub Marketplace Webhook Handler (webhook.php) Tests', { skip: skipWithoutPhp }, () => {
 
     before(() => {
-        // Zapisujemy testowy secret
+        fs.mkdirSync(SANDBOX);
+        fs.copyFileSync(path.join(ROOT, 'webhook.php'), WEBHOOK_SCRIPT);
+        fs.cpSync(path.join(ROOT, 'lib'), path.join(SANDBOX, 'lib'), { recursive: true });
         fs.writeFileSync(SECRET_FILE, TEST_SECRET, 'utf8');
-        // Czyszczenie tymczasowych subskrypcji
-        if (fs.existsSync(SUBS_FILE)) fs.unlinkSync(SUBS_FILE);
-        if (fs.existsSync(LOG_FILE)) fs.unlinkSync(LOG_FILE);
     });
 
     after(() => {
-        // Czyszczenie po testach
-        if (fs.existsSync(SECRET_FILE)) fs.unlinkSync(SECRET_FILE);
-        if (fs.existsSync(SUBS_FILE)) fs.unlinkSync(SUBS_FILE);
-        if (fs.existsSync(LOG_FILE)) fs.unlinkSync(LOG_FILE);
+        fs.rmSync(SANDBOX, { recursive: true, force: true });
     });
 
     it('zwraca poprawny status zdrowia (GET ?action=status)', () => {
@@ -140,7 +141,7 @@ describe('GitHub Marketplace Webhook Handler (webhook.php) Tests', () => {
             renamed = true;
         }
         try {
-            const res = spawnSync(PHP_BIN, [WEBHOOK_SCRIPT], {
+            const res = spawnSync(PHP, [WEBHOOK_SCRIPT], {
                 env,
                 input: payload,
                 encoding: 'utf8'
