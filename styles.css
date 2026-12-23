@@ -383,3 +383,6 @@ aside .field-row label { margin-top: 0; }
 aside .hint { margin: 6px 0 10px; }
 td { overflow-wrap: break-word; }
 .modal-table td, .modal-table th { white-space: nowrap; }
+.live-table .prize-chips { flex-wrap: nowrap; }
+.live-table .prize-chip { padding: 0 4px; font-size: 12px; }
+.live-table .score-box { white-space: nowrap; }
