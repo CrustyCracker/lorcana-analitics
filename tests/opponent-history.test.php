@@ -57,6 +57,25 @@ $json = json_decode(json_encode(['rounds' => $second]), true);
 check($json['rounds']['1'] === $packed, 'zapis JSON zachowuje numery rund');
 check(is_file(lorcana_history_cache_file(55)), 'plik historii zapisany');
 
+// Kolory talii z wcześniejszych rund: meta dnia 1 obejmuje też graczy, którzy odpadli.
+$ink = function ($id, $key) {
+    return ['player' => ['id' => $id, 'best_identifier' => 'Gracz'], 'user_event_status' => ['deck_descriptor_label' => ['parts' => [['symbols' => [['symbol_key' => $key, 'name' => ucfirst($key)]]]]]]];
+};
+$inkRound = lorcana_slim_matches_list([['id' => 1, 'table_number' => 1, 'status' => 'COMPLETE', 'winning_player' => 1, 'players' => [1, 2], 'player_match_relationships' => [$ink(1, 'amber'), $ink(2, 'ruby')]]]);
+lorcana_merge_player_inks_cache(56, ['1' => [['key' => 'steel', 'name' => 'Steel']]]);
+lorcana_atomic_write_json(lorcana_history_cache_file(56), ['rounds' => (object)[1 => [1, 2, 1], 2 => [1, 2, 1]]]);
+$inkCalls = 0;
+$fetchInk = function () use (&$inkCalls, $inkRound) {
+    $inkCalls++;
+    return $inkRound;
+};
+lorcana_update_opponent_history(56, $eligible, 2, [], $fetchInk);
+$known = lorcana_read_player_inks_cache(56);
+check(($known['2'][0]['key'] ?? null) === 'ruby', 'kolory ze starszej rundy zapisane, także z pliku starszej wersji');
+check(($known['1'][0]['key'] ?? null) === 'steel', 'nowszych kolorów nie nadpisujemy');
+lorcana_update_opponent_history(56, $eligible, 2, [], $fetchInk);
+check($inkCalls === 1, 'runda z zebranymi kolorami nie jest pobierana ponownie');
+
 array_map('unlink', glob($tmp . '/*'));
 rmdir($tmp);
 echo "opponent-history OK\n";

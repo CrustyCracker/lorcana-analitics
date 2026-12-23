@@ -67,6 +67,24 @@ function lorcana_packed_player_count(array $packed) {
     return $n;
 }
 
+/** Rundy, z których zebraliśmy już kolory talii. @return array<int,int> */
+function lorcana_read_history_ink_rounds($eventId) {
+    $path = lorcana_history_cache_file($eventId);
+    $data = is_file($path) ? json_decode((string)@file_get_contents($path), true) : null;
+    return array_map('intval', is_array($data) && is_array($data['inkRounds'] ?? null) ? array_values($data['inkRounds']) : []);
+}
+
+/** Dopisuje kolory talii z tej rundy; już znanych nie zmienia, bo pochodzą z nowszych rund. */
+function lorcana_harvest_round_inks($eventId, $matches) {
+    $found = array_diff_key(
+        lorcana_collect_player_inks([['matches' => $matches]]),
+        lorcana_read_player_inks_cache($eventId)
+    );
+    if ($found) {
+        lorcana_merge_player_inks_cache($eventId, $found);
+    }
+}
+
 /** @return array<int, array<int,int>> */
 function lorcana_read_opponent_history($eventId) {
     $path = lorcana_history_cache_file($eventId);
@@ -92,6 +110,9 @@ function lorcana_read_opponent_history($eventId) {
 function lorcana_update_opponent_history($eventId, array $eligibleRounds, $throughRound, array $roundsMatches, $fetchRound = null) {
     $rounds = lorcana_read_opponent_history($eventId);
     $before = $rounds;
+    // Rundy zapisane przez starszą wersję nie mają zebranych kolorów, więc pobieramy je jeszcze raz.
+    $inkRounds = lorcana_read_history_ink_rounds($eventId);
+    $inkBefore = $inkRounds;
     $throughRound = (int)$throughRound;
 
     // Świeżo pobrane rundy nadpisują zapis: sędzia mógł poprawić wynik.
@@ -102,6 +123,8 @@ function lorcana_update_opponent_history($eventId, array $eligibleRounds, $throu
         $packed = lorcana_pack_round_matches($entry['matches'] ?? null);
         if ($packed) {
             $rounds[(int)$r] = $packed;
+            lorcana_harvest_round_inks($eventId, $entry['matches']);
+            $inkRounds[] = (int)$r;
         }
     }
 
@@ -110,22 +133,27 @@ function lorcana_update_opponent_history($eventId, array $eligibleRounds, $throu
     $started = microtime(true);
     $fetched = 0;
     for ($r = 1; $r < $throughRound && $fetchRound !== null; $r++) {
-        if (isset($rounds[$r]) || empty($eligibleRounds[$r]['id'])) {
+        if ((isset($rounds[$r]) && in_array($r, $inkRounds, true)) || empty($eligibleRounds[$r]['id'])) {
             continue;
         }
         if ($fetched >= LORCANA_HISTORY_ROUNDS_PER_REFRESH || microtime(true) - $started > LORCANA_HISTORY_TIME_BUDGET) {
             break;
         }
         $fetched++;
-        $packed = lorcana_pack_round_matches($fetchRound($eligibleRounds[$r]['id']));
+        $matches = $fetchRound($eligibleRounds[$r]['id']);
+        $packed = lorcana_pack_round_matches($matches);
         if ($packed && lorcana_packed_player_count($packed) >= $minPlayers) {
             $rounds[$r] = $packed;
+            lorcana_harvest_round_inks($eventId, $matches);
+            $inkRounds[] = $r;
         }
     }
 
+    $inkRounds = array_values(array_unique($inkRounds));
+    sort($inkRounds);
     ksort($rounds, SORT_NUMERIC);
-    if ($rounds && $rounds !== $before) {
-        lorcana_atomic_write_json(lorcana_history_cache_file($eventId), ['rounds' => (object)$rounds]);
+    if ($rounds && ($rounds !== $before || $inkRounds !== $inkBefore)) {
+        lorcana_atomic_write_json(lorcana_history_cache_file($eventId), ['rounds' => (object)$rounds, 'inkRounds' => $inkRounds]);
     }
     return $rounds;
 }
