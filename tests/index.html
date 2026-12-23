@@ -1485,6 +1485,17 @@
         .bracket-draw-hint strong {
             color: #f1c40f;
         }
+        .topcut-pred:empty { display: none; }
+        .topcut-pred { margin-top: 12px; }
+        .topcut-pred__title { color: var(--gold-bright); margin: 0 0 6px; font-size: 15px; }
+        .topcut-pred__lead { font-size: 14px; color: #eef2f6; margin-bottom: 10px; }
+        .topcut-pred__scroll { overflow-x: auto; }
+        .topcut-pred__table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .topcut-pred__table th, .topcut-pred__table td { padding: 7px 8px; text-align: right; white-space: nowrap; }
+        .topcut-pred__table .topcut-pred__name { text-align: left; white-space: normal; }
+        .topcut-pred__me { background: rgba(52, 152, 219, 0.18); }
+        .topcut-pred__pairs { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; line-height: 1.9; color: #cbd5e1; }
+        .topcut-pred__vs { color: #64748b; margin: 0 4px; }
         .bracket-tree-host[hidden] {
             display: none !important;
         }
@@ -2817,6 +2828,8 @@
         </div>
     </div>
 
+    <div id="topCutPrediction" class="topcut-pred"></div>
+
     <div class="bracket-draw-bar" id="bracketDrawControls">
         <div class="bracket-draw-field">
             <label for="bracketDrawSize">Ile w top cut</label>
@@ -2969,8 +2982,9 @@
 
 <script src="../tie-sim-core.js?v=20261116tiegoal1"></script>
 <script src="../prize-ladders.js?v=20261116format1"></script>
+<script src="../topcut-predict.js?v=20261223topcut"></script>
 <script>window.LORCANA_API_BASE = '../';</script>
 <script src="../scripts/stress-fixture.js?v=20261119playhub1"></script>
-<script src="../app.js?v=20261214tie2hub"></script>
+<script src="../app.js?v=20261223topcut"></script>
 </body>
 </html>

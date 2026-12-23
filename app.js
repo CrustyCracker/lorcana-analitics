@@ -3005,6 +3005,7 @@ function clearStandingsCachesAndDom(nextEventId, opts = {}) {
     // Polish avg + cut-breakdown used to keep the previous event's stats visible.
     renderPolishAvgPointsTable([]);
     renderCutLineBreakdownPanel([], 0, 'hard', 0, 0);
+    renderTopCutPredictionPanel(null);
     stampStandingsEventMarker(nextEventId);
 }
 
@@ -3498,6 +3499,7 @@ function applyLoadedTournamentData(data, opts = {}) {
             renderTournamentMetaPanel(data, data.standings?.standings || []);
             stampStandingsEventMarker(data.eventId);
         }
+        renderTopCutPredictionPanel(data);
         runTieWork();
     }, { uiGeneration, loadSeq: opts.loadSeq });
 
@@ -4910,6 +4912,7 @@ function processStandings(data, opts = {}) {
         renderCutLineBreakdownPanel(liveStandings, cutSize, cutRule, activeRound, totalRounds);
         renderOfficialStandingsTable(rawStandings, cutSize, cutRule);
         maybeRefreshDrawnBracket(liveStandings, cutSize);
+        renderTopCutPredictionPanel(data);
         stampStandingsEventMarker(data.eventId);
     });
 }
@@ -5231,6 +5234,7 @@ function selectPlayerForTie(playerId, opts = {}) {
     }
     renderLiveStandingsTable();
     renderPrizeGoalsPanel(playerId);
+    renderTopCutPredictionPanel();
 
     const resultArea = document.getElementById('tieResultArea');
     if (resultArea) resultArea.style.display = 'block';
@@ -8427,6 +8431,121 @@ function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
 }
 
 // -------------------------------------------------------------
+// PRZEWIDYWANY WYNIK TOP CUTU (po zakończeniu Swissa)
+// -------------------------------------------------------------
+
+function getTopCutPredictApi() {
+    if (typeof LorcanaTopCutPredict !== 'undefined') return LorcanaTopCutPredict;
+    if (typeof require === 'function') return require('./topcut-predict.js');
+    return null;
+}
+
+/** Długość Swissa bez rund pucharowych (getEffectiveTotalRounds rośnie razem z activeRound). */
+function getSwissRoundsForTopCut(data) {
+    const override = getStoredRoundsOverride(data?.eventId);
+    if (override != null) return override;
+    return getFormatSwissRoundsForActiveMode()
+        || Number(data?.swissRounds)
+        || Number(data?.totalRounds)
+        || getAdminSwissRoundsDefault()
+        || 0;
+}
+
+function buildTopCutPrediction(data) {
+    const api = getTopCutPredictApi();
+    if (!api || !data) return null;
+    const isMelee = getActiveTournamentSource() === 'melee' || data.dataSource === 'melee';
+    // Melee po starcie pucharu nadal zgłasza ostatnią rundę Swiss, więc wyników Top Cutu nie znamy.
+    if (isMelee && data.phase === 'topcut') return { status: 'unavailable' };
+
+    const rounds = {};
+    Object.keys(data.roundsMatches || {}).forEach((r) => {
+        const entry = data.roundsMatches[r];
+        rounds[r] = extractPairingsList(entry?.matches || entry);
+    });
+    const activeRound = resolveActiveRound(data);
+    if (!rounds[activeRound]?.length) rounds[activeRound] = getActivePairingsList(data);
+
+    const state = api.resolveTopCutState({
+        standings: data.standings?.standings || [],
+        rounds,
+        swissRounds: getSwissRoundsForTopCut(data),
+        activeRound,
+        standingsRound: data.standingsRound,
+        isCompleted: Boolean(data.isCompleted || data.displayStatus === 'complete'),
+        hasTopCut: getActiveTournamentMode() !== 'MAIN2',
+        cutSize: getDefaultBracketDrawSize()
+    });
+    if (state.status === 'ready' || state.status === 'finished') {
+        state.players = api.predictBracket(state.matches);
+        state.matches = state.matches.map((m) => Object.assign({}, m, {
+            chanceA: api.winProbability(m.a.seed, m.b.seed)
+        }));
+    }
+    return state;
+}
+
+function renderTopCutPredictionPanel(data = latestData) {
+    const host = document.getElementById('topCutPrediction');
+    if (!host) return;
+    const state = buildTopCutPrediction(data);
+    if (!state || state.status === 'none') {
+        host.innerHTML = '';
+        return;
+    }
+    const wrap = (body) => `<h4 class="topcut-pred__title">Przewidywany wynik Top Cutu</h4>${body}`;
+    if (state.status === 'waiting') {
+        host.innerHTML = wrap('<div class="bracket-draw-hint">Pojawi się po zakończeniu Swissa, gdy będzie oficjalna tabela ostatniej rundy.</div>');
+        return;
+    }
+    if (state.status === 'unavailable') {
+        host.innerHTML = wrap('<div class="bracket-draw-hint">Brak danych, z których da się odtworzyć drabinkę tego Top Cutu.</div>');
+        return;
+    }
+
+    const rows = data.standings?.standings || [];
+    const rowById = new Map(rows.map((r) => [String(r.player?.id ?? r.id), r]));
+    const nameOf = (id) => {
+        const row = rowById.get(String(id));
+        return escapeHtml(row ? formatStandingsPlayerName(row) : `Gracz #${id}`);
+    };
+    const pct = (v) => (v <= 0 ? '0%' : (v >= 1 ? '100%' : (v < 0.01 ? '<1%' : `${Math.round(v * 100)}%`)));
+    const seedTag = (p) => `<span class="bracket-seed-badge">#${state.approxSeeds ? '~' : ''}${p.seed}</span>`;
+    const best = state.players[0];
+
+    if (state.status === 'finished') {
+        host.innerHTML = wrap(`<div class="topcut-pred__lead">🏆 Wygrywa ${seedTag(best)} <strong>${nameOf(best.id)}</strong></div>`);
+        return;
+    }
+
+    const stages = [];
+    for (let s = state.size / 2; s >= 1; s /= 2) stages.push(s);
+    const stageLabel = (s) => (s === 1 ? 'Wygrana' : (s === 2 ? 'Finał' : `Top ${s}`));
+    const body = state.players.map((p) => {
+        const selected = currentSelectedPlayerId != null && String(currentSelectedPlayerId) === String(p.id);
+        return `<tr class="clickable-row ${selected ? 'topcut-pred__me' : ''}" onclick="selectPlayerForTie('${escapeJsAttr(p.id)}')">
+            <td class="topcut-pred__name">${seedTag(p)} ${nameOf(p.id)}</td>
+            ${stages.map((s) => `<td>${s === 1 ? `<strong>${pct(p.reach[s])}</strong>` : pct(p.reach[s])}</td>`).join('')}
+        </tr>`;
+    }).join('');
+    const pairs = state.matches.map((m) => {
+        const side = (p, chance) => `${seedTag(p)} ${nameOf(p.id)} <strong>${m.winnerId != null ? (String(m.winnerId) === String(p.id) ? '✅' : '❌') : pct(chance)}</strong>`;
+        return `<li>${side(m.a, m.chanceA)} <span class="topcut-pred__vs">vs</span> ${side(m.b, 1 - m.chanceA)}</li>`;
+    }).join('');
+
+    host.innerHTML = wrap(`
+        <div class="topcut-pred__lead">Faworyt: ${seedTag(best)} <strong>${nameOf(best.id)}</strong>, ${pct(best.win)} na wygraną</div>
+        <div class="topcut-pred__scroll"><table class="topcut-pred__table">
+            <thead><tr><th class="topcut-pred__name">Gracz</th>${stages.map((s) => `<th>${stageLabel(s)}</th>`).join('')}</tr></thead>
+            <tbody>${body}</tbody>
+        </table></div>
+        <div class="bracket-draw-hint">${state.paired ? 'Pary tej rundy:' : 'Przewidywane pary:'}</div>
+        <ul class="topcut-pred__pairs">${pairs}</ul>
+        <div class="bracket-draw-hint">Liczone z miejsca po Swissie. W 1008 meczach pucharowych z Play Hub wyższy seed wygrał 61%, więc to szanse, a nie pewniaki. Talii i formy model nie zna.${state.approxSeeds ? ' Seedy z „~” są odtworzone w przybliżeniu.' : ''}</div>
+    `);
+}
+
+// -------------------------------------------------------------
 // SZYBKI SYMULATOR „WHAT-IF” DLA SĄSIEDNICH STOŁÓW BUBBLE
 // -------------------------------------------------------------
 
@@ -8541,6 +8660,8 @@ if (typeof module !== 'undefined' && module.exports) {
         drawTopCutBracketOnDemand,
         clearTopCutBracketOnDemand,
         maybeRefreshDrawnBracket,
+        buildTopCutPrediction,
+        renderTopCutPredictionPanel,
         hideTopCutBracketTree,
         renderTopCutBracketPanel,
         renderTournamentSwitcher,
