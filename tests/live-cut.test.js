@@ -118,7 +118,7 @@ describe('strony', () => {
     it('strona główna i /tests mają te same skrypty i panele', () => {
         for (const html of [read('index.html'), read('tests/index.html')]) {
             for (const id of ['frontSoftEucHost', 'cutNow', 'tieVerdict', 'polesList', 'tournamentSwitcher', 'prizeGoalsPanel', 'bestOffsRoot']) assert.match(html, new RegExp(`id="${id}"`));
-            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261224best`), f);
+            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261224melee`), f);
         }
         assert.match(read('tests/index.html'), /id="testsControlsStrip"/);
         assert.match(read('tests/index.html'), /loadR15LondonPreTie\(/);

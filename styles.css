@@ -407,3 +407,7 @@ td { overflow-wrap: break-word; }
 .live-table .prize-chips { flex-wrap: nowrap; }
 .live-table .prize-chip { padding: 0 4px; font-size: 12px; }
 .live-table .score-box { white-space: nowrap; }
+
+/* Turniej z Melee: bez nagród, Polaków i cutu z remisami, bo to rzeczy z Lorcany. */
+.is-melee [data-lorcana], .is-melee #polesSection, .is-melee #polesFilterToggleBtn, .is-melee #livePrizeChipsLegend, .is-melee #prizeGoalsPanel, .is-melee #tournamentMetaSection,
+.is-melee #liveStandingsViewport .live-table tr > :nth-child(5) { display: none !important; }

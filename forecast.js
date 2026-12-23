@@ -27,7 +27,7 @@ const Cut = (() => {
     const P_DRAW = 0.06;  // zwykły mecz: remis z czasu
     const P_ID = 0.7;     // ostatnia runda: jak często dochodzi do remisu, gdy wystarcza obu graczom
     const P_OK = 0.5;     // następny rywal zgodzi się na remis, o który poprosisz (założenie)
-    const FLOOR = 0.33;   // Play Hub używa 0,33, nie 1/3
+    const FLOOR = 0.33;   // Play Hub używa 0,33, nie 1/3; Melee ma dokładnie 1/3 i podaje to w d.floor
     const KEYS = ["win", "draw", "loss"], PTS = { win: 3, draw: 1, loss: 0 };
 
     /** Punkty GPL: 1. → 5, 2. → 4, top 4 → 3, top 8 → 2, top 16 → 1. Ponad 24 graczy: +1 dla całego top 16. */
@@ -128,7 +128,7 @@ const Cut = (() => {
       if (cut && n <= cut) return { cut, soft, players: n, all: true };
 
       const me = ids.get(u), opp = ids.get(oppU);
-      const table = d.pairings.filter(m => m.a?.u != null).map(m => ({ a: ids.get(m.a.u), b: m.b?.u != null ? ids.get(m.b.u) : null, bye: m.bye || m.b?.u == null, done: m.done, w: m.winner == null ? null : ids.get(m.winner), draw: m.draw }));
+      const table = d.pairings.filter(m => m.a?.u != null).map(m => ({ a: ids.get(m.a.u), b: m.b?.u != null ? ids.get(m.b.u) : null, bye: m.bye || m.b?.u == null, free: m.loss ? 0 : 3, done: m.done, w: m.winner == null ? null : ids.get(m.winner), draw: m.draw }));
       const left = d.swissRounds - d.roundNo; // rundy po bieżącej
       const iters = opts.iters || (n > 1000 ? 120 : n > 120 ? 500 : 1500);
       const pts = new Float64Array(N), played = new Float64Array(N);
@@ -136,7 +136,7 @@ const Cut = (() => {
       const idLine = cut || 1;
       let fresh, lastBefore, res; // nowi rywale i wyniki stołów w tej symulacji; punkty przed ostatnią rundą
 
-      const mw = i => Math.max(FLOOR, played[i] ? pts[i] / (3 * played[i]) : 0);
+      const mw = i => Math.max(d.floor || FLOOR, played[i] ? pts[i] / (3 * played[i]) : 0);
       function omw(i) {
         let s = 0, c = 0;
         if (hist) for (const o of P[i].opps) { s += mw(o); c++; }
@@ -169,13 +169,13 @@ const Cut = (() => {
         const line = left ? 0 : lineOf();
         res = table.map(t => {
           const id = rand(), r = play(rand); // zawsze tyle samo losowań – te same stoły w każdym wariancie
-          if (t.bye) return 3;
+          if (t.bye) return t.free;
           if (t.done) return t.draw || t.w == null ? 1 : t.w === t.a ? 3 : 0;
           if (t.a === me) return myRes;
           if (t.b === me) return myRes === 1 ? 1 : 3 - myRes;
           return !left && safe(t.a, t.b, line) && id < P_ID ? 1 : r;
         });
-        table.forEach((t, k) => { if (t.bye) { pts[t.a] += 3; played[t.a]++; } else meet(t.a, t.b, res[k]); });
+        table.forEach((t, k) => { if (t.bye) { pts[t.a] += t.free; played[t.a]++; } else meet(t.a, t.b, res[k]); });
         let last = null;
         for (let r = 1; r <= left; r++) {
           last = r === left ? new Map() : null;
@@ -249,7 +249,7 @@ const Cut = (() => {
         const mineP = P[me].pts + myRes, reach = (i, r) => i != null && i !== me && (soft ? P[i].pts + r > mineP : P[i].pts + r >= mineP) ? 1 : 0;
         let ahead = 0;
         for (const t of table) {
-          const rs = t.a === me ? [myRes] : t.b === me ? [myRes === 1 ? 1 : 3 - myRes] : t.bye ? [3] : t.done ? [t.draw || t.w == null ? 1 : t.w === t.a ? 3 : 0] : [3, 1, 0];
+          const rs = t.a === me ? [myRes] : t.b === me ? [myRes === 1 ? 1 : 3 - myRes] : t.bye ? [t.free] : t.done ? [t.draw || t.w == null ? 1 : t.w === t.a ? 3 : 0] : [3, 1, 0];
           ahead += Math.max(...rs.map(r => reach(t.a, r) + reach(t.b, r === 1 ? 1 : 3 - r)));
         }
         P.forEach((p, i) => { if (!p.active && !p.out) ahead += reach(i, 0); });
@@ -353,7 +353,9 @@ const Live = (() => {
     const idGoals = (d, dlc, cut) => dlc && d.cut === 8 ? [{ size: 8, soft: false }, { size: 32, soft: true }] : [cut];
 
     // Stan turnieju: punkty z tabeli, stoły bieżącej rundy, rywale.
+    let floor = FLOOR; // ustawia load() dla turnieju, który właśnie liczymy
     function load(d) {
+      floor = d?.floor || FLOOR;
       if (!d || d.topCut || !d.roundNo || !d.swissRounds || d.roundNo > d.swissRounds || !d.pairings?.length) return null;
       const base = d.standingsRound || 0, closed = base === d.roundNo; // closed: tabela obejmuje już tę rundę
       if (!closed && base !== d.roundNo - 1) return null;
@@ -378,12 +380,12 @@ const Live = (() => {
       }
       const tables = d.pairings.filter(m => m.a?.u != null).map(m => {
         const a = idx.get(m.a.u), b = m.b?.u != null ? idx.get(m.b.u) : -1, bye = m.bye || b < 0;
-        return { t: m.t, a, b, bye, done: bye || !!m.done, res: bye ? 3 : !m.done ? null : m.draw || m.winner == null ? 1 : m.winner === m.a.u ? 3 : 0 };
+        return { t: m.t, a, b, bye, done: bye || !!m.done, res: bye ? (m.loss ? 0 : 3) : !m.done ? null : m.draw || m.winner == null ? 1 : m.winner === m.a.u ? 3 : 0 };
       });
       if (closed && exact) for (const t of tables) { P[t.a].played++; if (t.b >= 0) { P[t.b].played++; P[t.a].opps.push(t.b); P[t.b].opps.push(t.a); } }
       return { P, idx, tables: closed ? [] : tables, base, closed, exact, left: d.swissRounds - d.roundNo };
     }
-    const mwp = (pts, played) => Math.max(FLOOR, played ? pts / (3 * played) : 0);
+    const mwp = (pts, played) => Math.max(floor, played ? pts / (3 * played) : 0);
 
     // Tabela na tę chwilę: punkty, OMW% i miejsca z wynikami, które już spłynęły.
     function liveRows(S) {

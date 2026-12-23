@@ -15,7 +15,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=20261224best">
+    <link rel="stylesheet" href="styles.css?v=20261224melee">
 </head>
 <body>
 
@@ -219,7 +219,7 @@
             <h3 class="panel-title">Ustawienia</h3>
             <div class="field-row">
                 <div><label for="cutSize">Miejsc w cucie</label><input type="number" id="cutSize" value="8" min="2" max="256" inputmode="numeric" onchange="onCutPrefsChanged()"></div>
-                <div><label for="cutRule">Równe punkty</label><select id="cutRule" onchange="onCutPrefsChanged()"><option value="hard" selected>decyduje OMW%</option><option value="soft">wchodzą wszyscy</option></select></div>
+                <div data-lorcana><label for="cutRule">Równe punkty</label><select id="cutRule" onchange="onCutPrefsChanged()"><option value="hard" selected>decyduje OMW%</option><option value="soft">wchodzą wszyscy</option></select></div>
             </div>
             <p class="hint" id="cutPrefsHint"></p>
             <button type="button" class="btn-secondary" onclick="resetCutPrefsToAdminDefaults()">Przywróć domyślny cut</button>
@@ -231,9 +231,9 @@
             </div>
             <p class="hint" id="roundsOverrideHint"></p>
 
-            <label for="eventIdOverride">Inny turniej (ID z Play Hub)</label>
+            <label for="eventIdOverride">Inny turniej (link z Melee albo ID z Play Hub)</label>
             <div class="field-inline">
-                <input type="text" id="eventIdOverride" placeholder="np. 1007231" autocomplete="off" inputmode="numeric">
+                <input type="text" id="eventIdOverride" placeholder="melee.gg/Tournament/View/…" autocomplete="off">
                 <button type="button" class="btn-secondary" onclick="applySessionEventOverride()">Otwórz</button>
             </div>
             <p id="activeEventDisplay" class="hint" aria-live="polite"></p>
@@ -282,11 +282,11 @@
     <button type="button" class="mobile-nav-btn" onclick="scrollToMobileSection('polesSection', this)">Polacy</button>
 </nav>
 
-<script src="tie-sim-core.js?v=20261224fixes"></script>
-<script src="prize-ladders.js?v=20261224best"></script>
+<script src="tie-sim-core.js?v=20261224melee"></script>
+<script src="prize-ladders.js?v=20261224melee"></script>
 <script src="topcut-predict.js?v=20261224fixes"></script>
-<script src="forecast.js?v=20261224best"></script>
-<script src="app.js?v=20261224best"></script>
-<script src="live-cut.js?v=20261224best"></script>
+<script src="forecast.js?v=20261224melee"></script>
+<script src="app.js?v=20261224melee"></script>
+<script src="live-cut.js?v=20261224melee"></script>
 </body>
 </html>

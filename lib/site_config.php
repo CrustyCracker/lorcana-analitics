@@ -337,6 +337,9 @@ function lorcana_source_for_event_id($eventId) {
     if ($eventId <= 0) {
         return 'playhub';
     }
+    if ($eventId >= 1000000000) {
+        return 'melee'; // otwarty z linku, patrz LORCANA_MELEE_ID_BASE w melee_fetch.php
+    }
     $cfg = lorcana_load_site_config();
     foreach ($cfg['tournaments'] ?? [] as $t) {
         if ((int)($t['eventId'] ?? 0) === $eventId) {

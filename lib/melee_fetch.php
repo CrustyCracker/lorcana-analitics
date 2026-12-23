@@ -17,6 +17,10 @@
 
 require_once __DIR__ . '/playhub_slim.php';
 
+if (!defined('LORCANA_MELEE_ID_BASE')) {
+    define('LORCANA_MELEE_ID_BASE', 1000000000);
+}
+
 if (!defined('MELEE_BASE_URL')) {
     define('MELEE_BASE_URL', 'https://melee.gg');
 }
@@ -329,7 +333,7 @@ function melee_parse_display_status($html) {
     // Prefer the tournament status chip next to fa-info-circle ("In Progress |" / "Ended |").
     // Do NOT scan bare "ended" — prize copy often says "after the tournament has ended",
     // which previously forced isCompleted + 600s TTL and blocked live round advances.
-    if (preg_match('/fa-info-circle[^>]*>\s*([^|<]{0,40})\s*\|/i', $html, $m)) {
+    if (preg_match('/fa-info-circle[^>]*>(?:\s*<\/i>)?\s*([^|<]{0,40})\s*\|/i', $html, $m)) {
         $chip = strtolower(trim(html_entity_decode(strip_tags($m[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
         if ($chip !== '') {
             if (strpos($chip, 'progress') !== false) {
@@ -433,6 +437,8 @@ function melee_normalize_standing_row(array $row) {
             ],
         ],
         'round_number' => isset($row['RoundNumber']) ? (int)$row['RoundNumber'] : null,
+        // Kto zrezygnował, zostaje w tabeli, ale nie wejdzie do top cutu.
+        'dropped' => stripos((string)($row['Team']['StatusDescription'] ?? ''), 'drop') === 0,
     ];
 }
 
@@ -500,14 +506,26 @@ function melee_normalize_match_row(array $row) {
     $resultString = trim((string)($row['ResultString'] ?? ''));
     // Melee uses ByeReason=0 for assigned byes (!empty(0) is false in PHP).
     $byeReason = array_key_exists('ByeReason', $row) ? $row['ByeReason'] : null;
-    $isBye = ($byeReason !== null && $byeReason !== '')
+    // Spóźnienie albo walkower: jeden gracz przy stole i LossReason. To porażka, a nie bye.
+    $lossReason = $row['LossReason'] ?? null;
+    $isForfeit = ($lossReason !== null && $lossReason !== '')
+        || preg_match('/\bforfeit(ed)?\b/i', $resultString) === 1;
+    $isLoss = $isForfeit && count($playerIds) === 1;
+    $isBye = !$isLoss && (($byeReason !== null && $byeReason !== '')
         || !empty($row['ByeReasonDescription'])
-        || stripos($resultString, 'bye') !== false
-        || count($playerIds) < 2;
+        || preg_match('/\bassigned a bye\b/i', $resultString) === 1
+        || count($playerIds) < 2);
     $parsed = melee_parse_result_string($resultString);
-    $hasResult = !empty($row['HasResult']) || ($parsed['winnerName'] !== null) || $parsed['isDraw'] || $isBye;
+    $hasResult = !empty($row['HasResult']) || ($parsed['winnerName'] !== null) || $parsed['isDraw'] || $isBye || $isLoss;
 
     $winningPlayer = null;
+    // „X forfeited the match” przy dwóch graczach: wygrywa ten drugi.
+    if (count($playerIds) === 2 && preg_match('/^(.+?)\s+forfeited\b/i', $resultString, $fm)) {
+        $loserId = $nameToId[strtolower(trim($fm[1]))] ?? null;
+        if ($loserId !== null) {
+            $winningPlayer = $loserId === $playerIds[0] ? $playerIds[1] : $playerIds[0];
+        }
+    }
     if ($parsed['winnerName'] !== null) {
         $key = strtolower($parsed['winnerName']);
         if (isset($nameToId[$key])) {
@@ -615,11 +633,42 @@ function melee_normalize_match_row(array $row) {
         $out['team_2_game_wins'] = $slotGameWins[1];
         $out['player_2_game_wins'] = $slotGameWins[1];
     }
+    if ($isLoss) {
+        $out['match_is_loss'] = true;
+        $out['winning_player'] = null;
+    }
     if ($isBye) {
         $out['is_bye'] = true;
         $out['round_type'] = 'BYE';
     }
     return $out;
+}
+
+/**
+ * @return array{ok:bool,data?:list,error?:string,httpCode?:int}
+ */
+function melee_fetch_all_rows($url, array $columns, $roundId, $referer, $label) {
+    $rows = [];
+    for ($page = 0; $page < 12; $page++) {
+        $res = melee_http_request($url, [
+            'method' => 'POST',
+            'body' => melee_datatables_body($columns, $roundId, count($rows)),
+            'referer' => $referer,
+            'ajax' => true,
+        ]);
+        if (!$res['ok']) {
+            return ['ok' => false, 'error' => $label . ' HTTP ' . $res['code'], 'httpCode' => $res['code']];
+        }
+        $json = json_decode($res['body'], true);
+        if (!is_array($json) || !isset($json['data']) || !is_array($json['data'])) {
+            return ['ok' => false, 'error' => $label . ' JSON invalid', 'httpCode' => $res['code']];
+        }
+        $rows = array_merge($rows, $json['data']);
+        if (!$json['data'] || count($rows) >= (int)($json['recordsFiltered'] ?? $json['recordsTotal'] ?? 0)) {
+            break;
+        }
+    }
+    return ['ok' => true, 'data' => $rows];
 }
 
 /**
@@ -631,21 +680,7 @@ function melee_fetch_round_standings($roundId, $referer) {
         'Rank', 'Player', 'Decklists', 'MatchRecord', 'GameRecord', 'Points',
         'OpponentMatchWinPercentage', 'TeamGameWinPercentage', 'OpponentGameWinPercentage', 'OpponentCount',
     ];
-    $url = MELEE_BASE_URL . '/Standing/GetRoundStandings/' . $roundId;
-    $res = melee_http_request($url, [
-        'method' => 'POST',
-        'body' => melee_datatables_body($cols, $roundId),
-        'referer' => $referer,
-        'ajax' => true,
-    ]);
-    if (!$res['ok']) {
-        return ['ok' => false, 'error' => 'Standings HTTP ' . $res['code'], 'httpCode' => $res['code']];
-    }
-    $json = json_decode($res['body'], true);
-    if (!is_array($json) || !isset($json['data']) || !is_array($json['data'])) {
-        return ['ok' => false, 'error' => 'Standings JSON invalid', 'httpCode' => $res['code']];
-    }
-    return ['ok' => true, 'data' => $json['data']];
+    return melee_fetch_all_rows(MELEE_BASE_URL . '/Standing/GetRoundStandings/' . $roundId, $cols, $roundId, $referer, 'Standings');
 }
 
 /**
@@ -654,21 +689,50 @@ function melee_fetch_round_standings($roundId, $referer) {
 function melee_fetch_round_matches($roundId, $referer) {
     $roundId = (int)$roundId;
     $cols = ['TableNumber', 'PodNumber', 'Teams', 'Decklists', 'ResultString'];
-    $url = MELEE_BASE_URL . '/Match/GetRoundMatches/' . $roundId;
-    $res = melee_http_request($url, [
-        'method' => 'POST',
-        'body' => melee_datatables_body($cols, null),
-        'referer' => $referer,
-        'ajax' => true,
-    ]);
-    if (!$res['ok']) {
-        return ['ok' => false, 'error' => 'Matches HTTP ' . $res['code'], 'httpCode' => $res['code']];
+    return melee_fetch_all_rows(MELEE_BASE_URL . '/Match/GetRoundMatches/' . $roundId, $cols, null, $referer, 'Matches');
+}
+
+/** Mecze rundy w kształcie z Play Hub albo null, gdy Melee nie odpowiedziało. */
+function melee_fetch_slim_matches($roundId, $referer) {
+    $res = melee_fetch_round_matches($roundId, $referer);
+    return empty($res['ok']) ? null : array_map('melee_normalize_match_row', array_values(array_filter($res['data'], 'is_array')));
+}
+
+/** Wielkość top cutu z nazw rund pucharowych: „Quarterfinals” to 8, „Top 16” i „Round of 16” to 16. */
+function melee_top_cut_size(array $rounds) {
+    $size = 0;
+    foreach ($rounds as $r) {
+        $name = (string)($r['name'] ?? '');
+        if (melee_round_row_is_swiss($r)) {
+            continue;
+        }
+        if (preg_match('/^(?:Top|Round\s+of)\s*(\d+)/i', $name, $m)) {
+            $size = max($size, (int)$m[1]);
+        } elseif (preg_match('/^Quarter/i', $name)) {
+            $size = max($size, 8);
+        } elseif (preg_match('/^Semi/i', $name)) {
+            $size = max($size, 4);
+        } elseif (preg_match('/^Final/i', $name)) {
+            $size = max($size, 2);
+        }
     }
-    $json = json_decode($res['body'], true);
-    if (!is_array($json) || !isset($json['data']) || !is_array($json['data'])) {
-        return ['ok' => false, 'error' => 'Matches JSON invalid', 'httpCode' => $res['code']];
+    return $size >= 2 && $size <= 256 ? $size : null;
+}
+
+/** Przed pierwszą tabelą: wszyscy z par rundy 1 z zerem punktów. */
+function melee_zero_standings(array $matches) {
+    $rows = [];
+    foreach ($matches as $m) {
+        foreach ($m['player_match_relationships'] ?? [] as $rel) {
+            $p = $rel['player'];
+            $rows[$p['id']] = melee_normalize_standing_row([
+                'Team' => ['Players' => [['ID' => $p['id'], 'Username' => $p['best_identifier']]]],
+                'TeamId' => $p['id'], 'Rank' => count($rows) + 1, 'Points' => 0, 'MatchRecord' => '0-0-0',
+                'OpponentMatchWinPercentage' => 0, 'TeamGameWinPercentage' => 0, 'OpponentGameWinPercentage' => 0,
+            ]);
+        }
     }
-    return ['ok' => true, 'data' => $json['data']];
+    return array_values($rows);
 }
 
 /**
@@ -841,6 +905,7 @@ function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $ro
         'totalRounds' => $totalRounds,
         'phase' => $phase,
         'swissRounds' => $totalRounds,
+        'playoffRound' => $playoffPairingsNum,
     ];
 }
 
@@ -850,7 +915,9 @@ function melee_resolve_round_pointers(array $pairRounds, array $standRounds, $ro
  * @return array{ok:bool,payload?:array,error?:string,httpCode?:int}
  */
 function melee_build_event_payload($tournamentId, $options = []) {
-    $tournamentId = melee_parse_tournament_id($tournamentId);
+    // Turniej otwarty z linku ma u nas id przesunięte o LORCANA_MELEE_ID_BASE, żeby nie trafić na turniej z Play Hub.
+    $eventKey = melee_parse_tournament_id($tournamentId);
+    $tournamentId = $eventKey >= LORCANA_MELEE_ID_BASE ? $eventKey - LORCANA_MELEE_ID_BASE : $eventKey;
     if ($tournamentId <= 0) {
         return ['ok' => false, 'error' => 'Nieprawidłowy Melee tournament id.', 'httpCode' => 400];
     }
@@ -892,6 +959,16 @@ function melee_build_event_payload($tournamentId, $options = []) {
     $pairingsRoundId = $pointers['pairingsRoundId'];
     $totalRounds = (int)$pointers['totalRounds'];
     $phase = (string)($pointers['phase'] ?? 'swiss');
+    if ($phase === 'topcut' && (int)$pointers['playoffRound'] > $totalRounds) {
+        // Jak w Play Hub: runda pucharowa ma numer po swissie, więc jej wyniki nie mieszają się z ostatnią rundą swissa.
+        $activeRoundNumber = (int)$pointers['playoffRound'];
+    }
+    $hasTable = (bool)array_filter($standRounds, static function ($r) {
+        return melee_round_row_is_swiss($r) && !empty($r['completed']);
+    });
+    if (!$hasTable) {
+        $standingsRoundNumber = 0; // trwa pierwsza runda
+    }
 
     $roundsModeOpt = $options['roundsMode'] ?? null;
     if ($roundsModeOpt !== 'critical' && $roundsModeOpt !== 'all') {
@@ -937,6 +1014,11 @@ function melee_build_event_payload($tournamentId, $options = []) {
         if ($standingsRoundNumber > 0 && isset($toFetch[$standingsRoundNumber])) {
             $crit[$standingsRoundNumber] = $toFetch[$standingsRoundNumber];
         }
+        foreach ($toFetch as $rNum => $rId) {
+            if ($rNum > $totalRounds) {
+                $crit[$rNum] = $rId; // cała drabinka
+            }
+        }
         if ($crit) {
             $toFetch = $crit;
         }
@@ -945,15 +1027,12 @@ function melee_build_event_payload($tournamentId, $options = []) {
     $roundsMatches = [];
     $pairingsData = null;
     foreach ($toFetch as $rNum => $rId) {
-        $mRes = melee_fetch_round_matches($rId, $referer);
-        if (empty($mRes['ok'])) {
-            continue;
+        $slim = melee_fetch_slim_matches($rId, $referer);
+        if ($slim === null && (int)$rId === (int)$pairingsRoundId) {
+            return ['ok' => false, 'error' => 'Melee nie oddało par bieżącej rundy.', 'httpCode' => 0];
         }
-        $slim = [];
-        foreach ($mRes['data'] as $row) {
-            if (is_array($row)) {
-                $slim[] = melee_normalize_match_row($row);
-            }
+        if (!$slim) {
+            continue;
         }
         $matchesList = ['results' => $slim, 'count' => count($slim)];
         $status = 'COMPLETE';
@@ -978,8 +1057,20 @@ function melee_build_event_payload($tournamentId, $options = []) {
         }
     }
 
+    // Tabela rundy N jest, a par N+1 jeszcze nie ma: zostajemy na skończonej rundzie.
+    if (!$pairingsData && isset($roundsMatches[$standingsRoundNumber]) && $activeRoundNumber === $standingsRoundNumber + 1) {
+        $activeRoundNumber = $standingsRoundNumber;
+        $pairingsData = [
+            'sourceRound' => $standingsRoundNumber,
+            'count' => $roundsMatches[$standingsRoundNumber]['matches']['count'],
+            'results' => [],
+        ];
+    }
+
     $standingsRows = [];
-    if ($standingsRoundId) {
+    if (!$hasTable) {
+        $standingsRows = melee_zero_standings($roundsMatches[$activeRoundNumber]['matches']['results'] ?? []);
+    } elseif ($standingsRoundId) {
         $sRes = melee_fetch_round_standings($standingsRoundId, $referer);
         if (!empty($sRes['ok'])) {
             foreach ($sRes['data'] as $row) {
@@ -1013,8 +1104,9 @@ function melee_build_event_payload($tournamentId, $options = []) {
     $standingsData = ['standings' => $standingsRows];
 
     $payload = [
-        'eventId' => $tournamentId,
-        'lastEventId' => $tournamentId,
+        'eventId' => $eventKey,
+        'lastEventId' => $eventKey,
+        'meleeUrl' => $referer,
         'eventName' => $eventName,
         'playerCount' => $playerCount,
         'displayStatus' => $displayStatus,
@@ -1024,6 +1116,7 @@ function melee_build_event_payload($tournamentId, $options = []) {
         'totalRounds' => $totalRounds,
         'swissRounds' => (int)($pointers['swissRounds'] ?? $totalRounds),
         'phase' => $phase,
+        'topCutSize' => melee_top_cut_size(array_merge($pairRounds, $standRounds)),
         'roundsFetchMode' => $roundsMode,
         'roundsFetched' => array_map('intval', array_keys($roundsMatches)),
         'hasTokenConfigured' => false,
@@ -1040,6 +1133,30 @@ function melee_build_event_payload($tournamentId, $options = []) {
         'pairings' => $pairingsData,
         'roundsMatches' => $roundsMatches,
     ];
+
+    // Rywale ze wszystkich rund do dokładnego OMW%. To dodatek: błąd tutaj nie może zatrzymać odświeżania.
+    if ($standingsRoundNumber > 0) {
+        try {
+            require_once __DIR__ . '/opponent_history.php';
+            $eligible = [];
+            foreach ($pairRounds as $r) {
+                if (melee_round_row_is_swiss($r)) {
+                    $eligible[(int)$r['number']] = ['id' => $r['id']];
+                }
+            }
+            // Jedno wywołanie dociąga najwyżej 3 rundy, a turniej otwarty w połowie ma mieć od razu wszystkie.
+            for ($try = 0, $history = []; $try < 3 && count($history) < $standingsRoundNumber; $try++) {
+                $history = lorcana_update_opponent_history($eventKey, $eligible, $standingsRoundNumber, $roundsMatches, static function ($roundId) use ($referer) {
+                    return melee_fetch_slim_matches($roundId, $referer);
+                });
+            }
+            if ($history) {
+                $payload['opponentHistory'] = ['rounds' => $history];
+            }
+        } catch (\Throwable $e) {
+            error_log('lorcana opponent history: ' . $e->getMessage());
+        }
+    }
 
     $payload = lorcana_slim_event_payload($payload);
     return ['ok' => true, 'payload' => $payload];

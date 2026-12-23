@@ -14,6 +14,7 @@
     // 100% i 0% piszemy tylko wtedy, gdy to pewne, a nie gdy tak wyszło w losowaniu.
     const pct = (v) => (v >= 0.995 ? '>99%' : v > 0 && v < 0.005 ? '<1%' : `${Math.round(100 * v)}%`);
     const goalVal = (goal, v, sure) => (goal === 'gpl' ? comma(v) : sure ? '100%' : pct(v));
+    const source = () => (S.data && S.data.dataSource === 'melee' ? 'Melee' : 'Play Hub');
     const cutName = (size, soft) => `Top ${size}${soft ? ' + remisy' : ''}`;
     const atTables = (n) => `przy ${plural(n, 'stole', 'stołach', 'stołach')}`;
 
@@ -39,7 +40,7 @@
             if (u == null) return null;
             const n = app.formatStandingsPlayerName(row);
             names.set(u, n);
-            standings.push({ u, n, rank: row.rank, pts: Number(row.match_points) || 0, omw: Number(row.opponent_match_win_percentage) || 0, gw: Number(row.game_win_percentage) || 0, drop: false });
+            standings.push({ u, n, rank: row.rank, pts: Number(row.match_points) || 0, omw: Number(row.opponent_match_win_percentage) || 0, gw: Number(row.game_win_percentage) || 0, drop: Boolean(row.dropped) });
         }
         const map = app.buildStandingsMap(rows);
         const pairings = [];
@@ -57,7 +58,7 @@
             const done = app.isMatchComplete(m);
             const draw = Boolean(m.match_is_intentional_draw || m.match_is_unintentional_draw || String(m.status || '').toUpperCase() === 'DRAW');
             const winner = winnerId != null ? idKey(winnerId) : score1 > score2 ? a.u : score2 > score1 && b ? b.u : null;
-            pairings.push({ t: String(m.table_number ?? m.tableNumber ?? ''), a, b, bye: !b, done: !b || done, draw: Boolean(b && done && (draw || winner == null)), winner: b && done && !draw ? winner : null });
+            pairings.push({ t: String(m.table_number ?? m.tableNumber ?? ''), a, b, bye: !b, loss: !b && Boolean(m.match_is_loss), done: !b || done, draw: Boolean(b && done && (draw || winner == null)), winner: b && done && !draw ? winner : null });
         }
         const phases = Array.isArray(data.swissPhases) ? data.swissPhases.map(Number).filter((x) => x > 0) : [];
         const day1Rounds = phases.length > 1 ? phases[0] : (mode === 'MAIN1' || mode === 'MAIN2' ? 8 : null);
@@ -77,7 +78,7 @@
             }
         }
         return {
-            roundNo, swissRounds, day1Rounds, standingsRound: Number(data.standingsRound) || 0,
+            floor: app.mwFloorOf(data), roundNo, swissRounds, day1Rounds, standingsRound: Number(data.standingsRound) || 0,
             cut: mode === 'MAIN1' ? 8 : mode === 'MAIN2' ? null : Number(data.topCutSize) || null,
             topCut: roundNo > swissRounds, completed, pairings, standings, hist, histRound: hist ? roundNo - 1 : null
         };
@@ -180,7 +181,7 @@
             return `${banner('Końcowy cut', `${line} pkt`)}<p class="note-line">${esc(name)} · ${plural(pts.filter((x) => x >= line).length, 'osoba', 'osoby', 'osób')} z tym wynikiem lub lepszym</p>`;
         }
         if (!f) return S.none
-            ? `${banner('Przewidywany cut', '–')}<p class="note-line">Play Hub oddał niepełną tabelę lub pary. Policzę po następnym odświeżeniu.</p>`
+            ? `${banner('Przewidywany cut', '–')}<p class="note-line">${source()} oddał niepełną tabelę lub pary. Policzę po następnym odświeżeniu.</p>`
             : `${banner('Przewidywany cut', '…')}<p class="note-line">Liczę szanse wszystkich graczy.</p>`;
         const main = f.line[0];
         const rounds = f.left ? `po tej rundzie ${f.left === 1 ? 'zostaje' : 'zostają'} ${plural(f.left, 'runda', 'rundy', 'rund')}` : 'ostatnia runda';
@@ -304,7 +305,7 @@
         const sum = f ? rows.reduce((s, p) => { const x = player(p.player.id); return s + (x ? x.chance : 0); }, 0) : 0;
         const shown = S.polesAll ? rows : rows.slice(0, POLES_ROWS);
         const game = new Map();
-        for (const m of (d ? d.pairings : [])) for (const [me, res] of [[m.a, 3], [m.b, 0]]) if (me) game.set(me.u, !m.done ? ['', m.t ? `gra, stół ${m.t}` : 'gra'] : m.bye ? ['ok', 'bye'] : m.draw ? ['mid', 'remis'] : m.winner === me.u ? ['ok', 'wygrana'] : ['bad', 'porażka']);
+        for (const m of (d ? d.pairings : [])) for (const [me, res] of [[m.a, 3], [m.b, 0]]) if (me) game.set(me.u, !m.done ? ['', m.t ? `gra, stół ${m.t}` : 'gra'] : m.bye ? (m.loss ? ['bad', 'walkower'] : ['ok', 'bye']) : m.draw ? ['mid', 'remis'] : m.winner === me.u ? ['ok', 'wygrana'] : ['bad', 'porażka']);
         host.innerHTML = `<p class="hint">${f ? `W ${cutName(f.size, f.soft)} powinno być około ${comma(sum)} Polaków.` : ''} Rozpoznaję ich po fladze 🇵🇱, tagu polskiej drużyny i liście nicków.</p>
             <ol class="pole-list">${shown.map((p) => {
         const id = p.player.id;
@@ -389,7 +390,7 @@
                 <td class="${y.pick === 'draw' ? 'best' : ''}">${goalVal(g, y.draw, g === 'cut' && c.sure.draw)}</td><td class="${y.pick === 'play' ? 'best' : ''}">${g === 'cut' && depends('win') ? 'zależy' : goalVal(g, y.play, g === 'cut' && c.sure.loss)}</td></tr>`; }).join('')}</tbody></table>
             <label class="pick-row"><span>Szansa na wygranie tego meczu${opp ? ` (vs ${who(opp)})` : ''}</span><select data-live="p">${[20, 30, 35, 40, 45, 50, 55, 60, 65, 70, 80].map((v) => `<option value="${v / 100}"${Math.round(p * 100) === v ? ' selected' : ''}>${v}%</option>`).join('')}</select></label>
             ${steps ? `<h4 class="sub-title">Plan na ostatnią rundę</h4><ul class="plan">${steps.map((x) => `<li><span>${after[x.after]}</span> ${x.out ? 'cel poza zasięgiem' : `${x.pick === 'draw' ? 'proponować remis' : 'grać o wygraną'} (${goalVal(goal, x.value)})`}</li>`).join('')}</ul>` : ''}
-            <p class="hint">To szacunek z symulacji, nie gwarancja.${c.exact ? '' : ' OMW% jest w przybliżeniu.'} O remis można poprosić raz w meczu i nie wolno nic za niego oferować.</p>`;
+            <p class="hint">To szacunek z symulacji, nie gwarancja.${c.exact ? '' : ' OMW% jest w przybliżeniu.'}${source() === 'Melee' ? '' : ' O remis można poprosić raz w meczu i nie wolno nic za niego oferować.'}</p>`;
     }
     function renderTie(id) {
         const host = byId('tieVerdict');
@@ -404,7 +405,7 @@
         const outlook = fx ? `Szansa na ${esc(cutName(cut.size, cut.soft))}: <b>${fx.text}</b>. Na koniec: ${fx.place} miejsce${S.f.settled ? '' : `, najczęściej ${fx.endPts} pkt`}.` : '';
         if (d.topCut || d.completed) { host.innerHTML = verdict('info', 'Swiss skończony', 'Remisy nie mają już znaczenia.'); return; }
         if (!m) { host.innerHTML = verdict('info', 'Nie gra w tej rundzie', outlook); return; }
-        if (m.done) { host.innerHTML = verdict('info', m.bye ? 'Wolny los w tej rundzie' : 'Mecz tej rundy jest skończony', outlook); return; }
+        if (m.done) { host.innerHTML = verdict('info', m.bye ? (m.loss ? 'Walkower w tej rundzie' : 'Wolny los w tej rundzie') : 'Mecz tej rundy jest skończony', outlook); return; }
         const cached = S.tie.get(u);
         if (cached === undefined) {
             const { sig, tie } = S;
@@ -413,7 +414,7 @@
                 .catch((e) => { console.warn('cutChances', e); return null; })
                 .then((c) => { if (S.sig === sig) { tie.set(u, c || false); renderTie(); } });
         }
-        if (cached === false) { host.innerHTML = verdict('info', 'Nie da się policzyć', 'Play Hub oddał niepełną tabelę. Spróbuj po odświeżeniu.'); return; }
+        if (cached === false) { host.innerHTML = verdict('info', 'Nie da się policzyć', source() + ' oddał niepełną tabelę. Spróbuj po odświeżeniu.'); return; }
         host.innerHTML = cached ? tieHtml(withEdge(cached, u), u) : '<p class="hint">Liczę szanse…</p>';
     }
 
@@ -491,7 +492,7 @@
         const official = d.topCut || d.completed;
         const ahead = !official && d.roundNo > (Number(data.standingsRound) || 0);
         const result = new Map();
-        for (const m of ahead ? d.pairings : []) if (m.done) for (const p of [m.a, m.b]) if (p) result.set(p.u, m.bye ? 'w' : m.draw ? 'd' : m.winner === p.u ? 'w' : 'l');
+        for (const m of ahead ? d.pairings : []) if (m.done) for (const p of [m.a, m.b]) if (p) result.set(p.u, m.bye ? (m.loss ? 'l' : 'w') : m.draw ? 'd' : m.winner === p.u ? 'w' : 'l');
         const live = result.size ? app.getCachedLiveStandings() : [];
         const rows = live.length ? live : data.standings.standings;
         const game = new Map();
@@ -510,7 +511,7 @@
     function gameText(g, u) {
         if (!g) return '';
         const { m, opp } = g;
-        const res = !m.done ? `gra${m.t && m.t !== '-1' ? `, stół ${m.t}` : ''}` : m.bye ? 'bye' : m.draw ? 'remis' : m.winner === u ? 'wygrana' : 'porażka';
+        const res = !m.done ? `gra${m.t && m.t !== '-1' ? `, stół ${m.t}` : ''}` : m.bye ? (m.loss ? 'walkower' : 'bye') : m.draw ? 'remis' : m.winner === u ? 'wygrana' : 'porażka';
         return `${res}${opp ? ` vs ${opp.n}` : ''}`;
     }
     const COMBO_ROWS = 50;

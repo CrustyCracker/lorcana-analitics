@@ -183,6 +183,39 @@ assert_true((int)$bye['winning_player'] === 9, 'bye winner');
 assert_true((int)$bye['games_won_by_winner'] === 2, 'bye default score');
 assert_true((int)$bye['players'][0] === 9, 'bye player id');
 
+// Walkower to porażka, a nie bye z wygraną.
+$loss = melee_normalize_match_row([
+    'Guid' => 'f1',
+    'HasResult' => true,
+    'ResultString' => 'Rehli forfeited the match',
+    'ByeReason' => null,
+    'LossReason' => 0,
+    'Competitors' => [['Team' => ['Players' => [['ID' => 7, 'Username' => 'Rehli']]], 'GameWins' => null]],
+]);
+assert_true($loss['match_is_loss'] === true && $loss['match_is_bye'] === false, 'forfeit is a loss, not a bye');
+assert_true($loss['winning_player'] === null && $loss['status'] === 'COMPLETE', 'forfeit has no winner');
+$gone = melee_normalize_match_row([
+    'Guid' => 'f2',
+    'HasResult' => true,
+    'ResultString' => 'Bye Bye forfeited the match',
+    'Competitors' => [
+        ['Team' => ['Players' => [['ID' => 7, 'Username' => 'Bye Bye']]], 'GameWins' => null],
+        ['Team' => ['Players' => [['ID' => 8, 'Username' => 'B']]], 'GameWins' => null],
+    ],
+]);
+assert_true((int)$gone['winning_player'] === 8 && $gone['match_is_bye'] === false, 'forfeit with two players: the other one wins');
+
+assert_true(melee_top_cut_size($pairP) === 8, 'Quarterfinals = top 8');
+assert_true(melee_top_cut_size([['name' => 'Round of 16', 'swiss' => false], ['name' => 'Quarterfinals', 'swiss' => false]]) === 16, 'Round of 16 = top 16');
+assert_true(melee_top_cut_size($pairR) === null, 'no playoffs = no top cut');
+assert_true((int)$ptrQ['playoffRound'] === 7, 'playoff round is numbered after Swiss');
+
+$zero = melee_zero_standings([$match, $bye]);
+assert_true(count($zero) === 3 && $zero[0]['match_points'] === 0, 'zero standings from round 1 pairings');
+$dropped = melee_normalize_standing_row(['Team' => ['StatusDescription' => 'Dropped (Self)', 'Players' => [['ID' => 5, 'Username' => 'D']]]]);
+assert_true($dropped['dropped'] === true && $standing['dropped'] === false, 'dropped players are marked');
+assert_true(lorcana_source_for_event_id(LORCANA_MELEE_ID_BASE + 530829) === 'melee', 'id opened from a Melee link');
+
 // Slim must keep players[] as ids even if a legacy object slipped in.
 require_once dirname(__DIR__) . '/lib/playhub_slim.php';
 $slimmed = lorcana_slim_match([

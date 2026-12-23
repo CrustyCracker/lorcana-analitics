@@ -59,6 +59,11 @@ function getTieSimCore() {
     throw new Error('tie-sim-core.js niedostepny');
 }
 
+/** Najniższy MW% rywala: Melee liczy 1/3, Play Hub 0,33. */
+function mwFloorOf(data) {
+    return data?.dataSource === 'melee' ? 1 / 3 : 0.33;
+}
+
 function getAdaptiveSimCount(playerCount) {
     try {
         return getTieSimCore().getAdaptiveSimCount(playerCount);
@@ -117,7 +122,7 @@ function getTieSimWorker() {
     if (tieSimWorkerFailed || typeof Worker === 'undefined') return null;
     if (tieSimWorker) return tieSimWorker;
     try {
-        tieSimWorker = new Worker('tie-sim-worker.js?v=20261224fixes');
+        tieSimWorker = new Worker('tie-sim-worker.js?v=20261224melee');
         return tieSimWorker;
     } catch (e) {
         console.warn('Nie udalo sie uruchomic Web Workera TIE — fallback sync.', e);
@@ -232,7 +237,31 @@ function updateActiveEventDisplay(eventId) {
     const el = document.getElementById('activeEventDisplay');
     if (!el) return;
     const id = String(eventId || '').replace(/\D/g, '');
-    el.textContent = id ? `ID turnieju: ${id}` : 'Nie wybrano turnieju';
+    const melee = isMeleeEventId(id) ? Number(id) - MELEE_ID_BASE : getActiveTournamentSource() === 'melee' ? id : null;
+    if (melee) el.innerHTML = `Turniej z Melee: <a href="https://melee.gg/Tournament/View/${melee}" target="_blank" rel="noopener">${melee}</a>`;
+    else el.textContent = id ? `ID turnieju: ${id}` : 'Nie wybrano turnieju';
+}
+
+/** Turniej z Melee otwarty z linku ma u nas id przesunięte o miliard (tak samo w lib/melee_fetch.php), bo numery z Play Hub i Melee się powtarzają. */
+const MELEE_ID_BASE = 1000000000;
+const isMeleeEventId = (id) => Number(id) >= MELEE_ID_BASE;
+
+/** „https://melee.gg/Tournament/View/530829”, link z Play Hub albo samo ID z Play Hub → id dla naszego serwera, albo ''. */
+function parseEventInput(raw) {
+    const s = String(raw || '').trim();
+    const melee = /melee\.gg\/Tournament\/\w+\/(\d{1,9})/i.exec(s) || /^melee[\s:#]*(\d{1,9})$/i.exec(s);
+    if (melee) return String(MELEE_ID_BASE + Number(melee[1]));
+    const hub = /ravensburgerplay\.com\/events\/(\d{1,9})/i.exec(s) || /^#?\s*(\d{1,9})$/.exec(s);
+    return hub ? hub[1] : '';
+}
+
+/** Adres strony pamięta turniej spoza listy, żeby odświeżenie go nie gubiło. */
+function rememberSessionEventInUrl(id) {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return;
+    const url = new URL(window.location.href);
+    for (const k of ['eventId', 'event', 'melee']) url.searchParams.delete(k);
+    if (id) url.searchParams.set(isMeleeEventId(id) ? 'melee' : 'eventId', isMeleeEventId(id) ? Number(id) - MELEE_ID_BASE : id);
+    window.history.replaceState(null, '', url);
 }
 
 function findTournamentById(tid) {
@@ -324,6 +353,7 @@ function renderTournamentSwitcher() {
             const tid = btn.getAttribute('data-tournament-id');
             const t = findTournamentById(tid);
             if (!t) return;
+            rememberSessionEventInUrl(null);
             if (activeTournament && String(activeTournament.id) === String(t.id)
                 && String(lastTrackedEventId) === String(t.eventId)) {
                 return;
@@ -658,12 +688,13 @@ function scheduleTrackingPoll(eventId) {
 
 function applySessionEventOverride() {
     const overrideEl = document.getElementById('eventIdOverride');
-    const raw = String(overrideEl?.value || '').replace(/\D/g, '');
+    const raw = parseEventInput(overrideEl?.value);
     if (!raw) {
-        setStatusLoadIdle('Podaj tymczasowe ID turnieju.');
+        setStatusLoadIdle('Wklej link z Melee albo ID turnieju z Play Hub.');
         return;
     }
     useSessionEvent(raw);
+    rememberSessionEventInUrl(raw);
     startTracking();
 }
 
@@ -672,19 +703,20 @@ function useSessionEvent(eventId) {
     const eventInput = document.getElementById('eventId');
     if (eventInput) eventInput.value = String(eventId);
     activeTournament = findTournamentByEventId(eventId)
-        || { id: 'session', session: true, eventId: Number(eventId), name: '', mode: 'custom', cutSize: 8, cutRule: 'hard', swissRounds: null, source: 'playhub' };
+        || { id: 'session', session: true, eventId: Number(eventId), name: '', mode: 'custom', cutSize: 8, cutRule: 'hard', swissRounds: null, source: isMeleeEventId(eventId) ? 'melee' : 'playhub' };
     siteConfig.defaultSwissRounds = activeTournament.swissRounds == null ? null : Number(activeTournament.swissRounds);
     siteConfig.defaultCutSize = Number(activeTournament.cutSize) || 8;
     siteConfig.defaultCutRule = activeTournament.cutRule === 'soft' ? 'soft' : 'hard';
     updateActiveEventDisplay(eventId, siteConfig.predictionAlgorithm);
     renderTournamentSwitcher();
+    loadCutPrefsIntoUi();
 }
 
 /** Po pierwszych danych wiemy, czy turniej z tymczasowego ID to DLC, i z jakim top cutem. */
 function syncSessionTournament(data) {
     if (!activeTournament?.session || normalizeEventIdDigits(data?.eventId) !== String(activeTournament.eventId)) return;
     activeTournament.name = String(data.eventName || '');
-    const dlc = getForecastApi()?.isDlc(activeTournament.name);
+    const dlc = activeTournament.source !== 'melee' && getForecastApi()?.isDlc(activeTournament.name);
     activeTournament.mode = !dlc ? 'custom' : data.topCutSize === null ? 'MAIN2' : 'MAIN1';
     updateActiveEventDisplay(activeTournament.eventId, siteConfig.predictionAlgorithm);
 }
@@ -834,7 +866,7 @@ function getCachedLiveStandings() {
  * Reszta: ustawienie z /admin, a bez niego cut z Play Hub.
  */
 function autoCutFor(data = latestData) {
-    const admin = { cutSize: Number(siteConfig.defaultCutSize) || 8, cutRule: siteConfig.defaultCutRule === 'soft' ? 'soft' : 'hard' };
+    const admin = { cutSize: Number(siteConfig.defaultCutSize) || 8, cutRule: siteConfig.defaultCutRule === 'soft' && getActiveTournamentSource() !== 'melee' ? 'soft' : 'hard' };
     const invites = { cutSize: SOFT_EUC_CONTINENTALS_CUT, cutRule: 'soft' };
     const mode = normalizeTieGoalMode(getActiveTournamentMode());
     if (mode === 'MAIN1') return invites;
@@ -926,6 +958,15 @@ function normalizeTieGoalMode(mode) {
 
 function getTieGoalKeysForMode(mode = getActiveTournamentMode()) {
     const m = normalizeTieGoalMode(mode);
+    // Melee ma twardy cut: pokazujemy tylko progi mniejsze niż liczba graczy.
+    if (getActiveTournamentSource() === 'melee' && m === normalizeTieGoalMode('custom')) {
+        const players = latestData?.dataSource === 'melee' ? resolvePlayerCount(latestData, latestData.standings?.standings?.length || 0) : 0;
+        const auto = autoCutFor().cutSize;
+        return TIE_GOAL_KEYS_BY_MODE.OTHER.filter((key) => {
+            const size = TIE_GOAL_PRESETS[key].cutSize;
+            return size === auto || (size > 2 && (!players || size < players));
+        });
+    }
     if (m === 'MAIN1') return TIE_GOAL_KEYS_BY_MODE.MAIN1.slice();
     if (m === 'MAIN2') return TIE_GOAL_KEYS_BY_MODE.MAIN2.slice();
     if (m === 'WORLDS') return TIE_GOAL_KEYS_BY_MODE.WORLDS.slice();
@@ -994,6 +1035,9 @@ function getTieGoalCatalogForMode(mode = getActiveTournamentMode()) {
                 });
             }
         }
+        if (getActiveTournamentSource() === 'melee' && base.cutSize === autoCutFor().cutSize) {
+            return Object.assign({}, base, { sub: 'top cut' });
+        }
         return Object.assign({}, base);
     }).filter(Boolean);
 }
@@ -1032,7 +1076,7 @@ function readUiCutPrefs() {
     const rule = document.getElementById('cutRule')?.value || siteConfig.defaultCutRule || 'hard';
     return {
         cutSize: Number.isFinite(size) ? size : 8,
-        cutRule: rule === 'soft' ? 'soft' : 'hard'
+        cutRule: rule === 'soft' && getActiveTournamentSource() !== 'melee' ? 'soft' : 'hard'
     };
 }
 
@@ -1052,6 +1096,10 @@ function rebuildTieGoalPicker(mode = getActiveTournamentMode()) {
 
 /** Przyciski cutu i panel „ile stołów musi grać” zależą od rodzaju turnieju. */
 function refreshModeDependentTieUi() {
+    const melee = getActiveTournamentSource() === 'melee';
+    document.body?.classList?.toggle('is-melee', melee);
+    const rounds = document.getElementById('totalRoundsOverride');
+    if (rounds) rounds.placeholder = melee ? 'z Melee' : 'z Play Hub';
     rebuildTieGoalPicker(getActiveTournamentMode());
     syncFrontSoftEucHost();
     syncTieGoalPickerUi();
@@ -1628,7 +1676,7 @@ function syncRoundsOverrideUi(data) {
     }
     if (hint) {
         hint.textContent = override != null
-            ? `Liczę ${effective} rund, tylko w tej przeglądarce. Play Hub podaje ${apiRounds}.`
+            ? `Liczę ${effective} rund, tylko w tej przeglądarce. ${getActiveTournamentSource() === 'melee' ? 'Melee' : 'Play Hub'} podaje ${apiRounds}.`
             : `Teraz: ${effective}.`;
     }
 }
@@ -1672,7 +1720,7 @@ function clearRoundsOverride() {
         if (hint) {
             hint.textContent = adminRounds != null
                 ? `Domyślne z /admin: ${adminRounds} rund (bez lokalnego override).`
-                : 'Domyślnie: wartość z PlayHub / admina. Możesz nadpisać lokalnie.';
+                : `Domyślnie: wartość z ${getActiveTournamentSource() === 'melee' ? 'Melee' : 'Play Hub'} / admina. Możesz nadpisać lokalnie.`;
         }
     }
 }
@@ -3476,6 +3524,8 @@ function applyLoadedTournamentData(data, opts = {}) {
     const tRender0 = nowPerfMs();
     const uiGeneration = bumpUiApplyGeneration();
     latestData = data;
+    getTieSimCore().setMwFloor(mwFloorOf(data));
+    if (data.dataSource === 'melee') loadCutPrefsIntoUi(data); // wielkość cutu i liczbę graczy znamy dopiero teraz
     const statsPanel = document.getElementById('statsPanel');
     if (statsPanel) statsPanel.style.display = 'block';
 
@@ -3632,9 +3682,9 @@ async function initDefaultEventAndAutoTrack() {
     }
 
     // 1. URL override (?eventId= / ?event=) — tylko sesja, nie zmienia admin config.
-    const urlEventId = urlParams.get('eventId') || urlParams.get('event');
-    if (urlEventId && /^\d+$/.test(urlEventId.trim())) {
-        const cleanId = urlEventId.trim();
+    const urlMelee = urlParams.get('melee');
+    const cleanId = parseEventInput(urlMelee ? (/^\d+$/.test(urlMelee) ? `melee ${urlMelee}` : urlMelee) : urlParams.get('eventId') || urlParams.get('event'));
+    if (cleanId) {
         useSessionEvent(cleanId);
         try { localStorage.setItem('lorcana_last_event_id', cleanId); } catch (e) {}
         // Load admin defaults (algo/cut/rounds) without blocking first track.
@@ -3821,7 +3871,7 @@ async function fetchData(eventId, opts = {}) {
         if (aborted && activeFetchController !== controller) return;
         console.error("Błąd pobierania danych:", error);
         setStatusLoadIdle(
-            aborted ? 'Play Hub nie odpowiedział w 3 minuty. Spróbuj jeszcze raz.' : 'Błąd komunikacji z serwerem.',
+            aborted ? `${sourceLabel} nie odpowiedział w 3 minuty. Spróbuj jeszcze raz.` : 'Błąd komunikacji z serwerem.',
             nowPerfMs() - t0,
             { error: true }
         );
@@ -4401,7 +4451,7 @@ function renderTournamentMetaPanel(data, standingsList) {
         root.innerHTML = `
             <div class="tournament-meta-empty">
                 Brak jeszcze rozpoznanych atramentów w tym evencie.
-                Pojawią się, gdy Play Hub je pokaże.
+                Pojawią się, gdy ${getActiveTournamentSource() === 'melee' ? 'Melee' : 'Play Hub'} je pokaże.
             </div>`;
         root.hidden = false;
         return;
@@ -5697,6 +5747,7 @@ function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairin
         totalRounds,
         projectedFinalBubble,
         matchesLeft,
+        mwFloor: getTieSimCore().MW_FLOOR,
         baseRounds: Math.max(1, baseRounds),
         idGoals,
         isCurrentMatchFinished,
@@ -6490,6 +6541,10 @@ const pointsFromHistory = (h) => h.rounds.reduce((acc, r) => acc + ({ WIN: 3, BY
 
 /** Dokładna kolejność po Swissie policzona z samych wyników; null bez pełnej historii. GW% nie znamy, remis OMW% jest praktycznie niemożliwy. */
 function getSwissOrderFromHistory(data, swissRounds) {
+    // Melee nie dolicza pucharu do tabeli, więc jej kolejność to dokładne rozstawienie.
+    if (data?.dataSource === 'melee' && Number(data.standingsRound) === swissRounds) {
+        return (data.standings?.standings || []).slice().sort((a, b) => a.rank - b.rank).map((p) => String(p.player?.id ?? p.id));
+    }
     const hist = buildOpponentHistory(data, swissRounds);
     if (!hist) return null;
     const core = getTieSimCore();
@@ -6533,7 +6588,7 @@ function getTopCutRounds(data, swissRounds) {
  */
 function detectTopCutFromRounds(data, standingsMap) {
     const api = getTopCutPredictApi();
-    if (!api || !data || data.dataSource === 'melee') return null;
+    if (!api || !data) return null;
     const swissRounds = getSwissRoundsForTopCut(data);
     const activeRound = resolveActiveRound(data);
     if (!swissRounds || activeRound <= swissRounds) return null;
@@ -6575,7 +6630,7 @@ function detectActualTopCutInfo(roundsMatches, liveStandings = [], standingsMap 
         return { isTopCutActive: false };
     }
     const source = data || (latestData?.roundsMatches === roundsMatches ? latestData : null);
-    if (source && source.dataSource !== 'melee') {
+    if (source) {
         const known = detectTopCutFromRounds(source, standingsMap);
         if (known) return known;
         // Runda Swiss: kilka stołów w małym turnieju to jeszcze nie puchar.
@@ -7192,7 +7247,7 @@ function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
 
     const swissDone = (latestData?.standingsRound || 0) >= getSwissRoundsForTopCut(latestData);
     if (statusTextEl) {
-        statusTextEl.textContent = tree.isTopCutActive ? 'Wyniki z Play Hub. Liczba przy nicku to miejsce po swissie, wyższe miejsce wybiera, kto zaczyna.'
+        statusTextEl.textContent = tree.isTopCutActive ? `Wyniki z ${latestData?.dataSource === 'melee' ? 'Melee' : 'Play Hub'}. Liczba przy nicku to miejsce po swissie, wyższe miejsce wybiera, kto zaczyna.`
             : tree.actualTournamentCutSize && tree.actualTournamentCutSize !== tree.bracketSize ? `Ten turniej gra top ${tree.actualTournamentCutSize}. Pary top ${tree.bracketSize} są tylko z tabeli.`
                 : swissDone ? 'Pary według tabeli po ostatniej rundzie swiss.'
                     : 'Gdyby top cut był teraz. Pary zmienią się z każdym wynikiem.';
@@ -7237,10 +7292,6 @@ function getSwissRoundsForTopCut(data) {
 function buildTopCutPrediction(data) {
     const api = getTopCutPredictApi();
     if (!api || !data) return null;
-    const isMelee = getActiveTournamentSource() === 'melee' || data.dataSource === 'melee';
-    // Melee po starcie pucharu nadal zgłasza ostatnią rundę Swiss, więc wyników Top Cutu nie znamy.
-    if (isMelee && data.phase === 'topcut') return { status: 'unavailable' };
-
     const activeRound = resolveActiveRound(data);
     const rounds = getTopCutRounds(data, getSwissRoundsForTopCut(data));
 
@@ -7431,6 +7482,8 @@ if (typeof module !== 'undefined' && module.exports) {
         autoCutFor,
         readLocalCut,
         useSessionEvent,
+        parseEventInput,
+        mwFloorOf,
         syncSessionTournament,
         renderPrizeGoalsPanel,
         renderPrizeStatusChipsHtml,

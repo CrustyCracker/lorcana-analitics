@@ -220,7 +220,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'merge_player_inks') {
 }
 
 $eventId = isset($_GET['eventId']) ? filter_var($_GET['eventId'], FILTER_VALIDATE_INT) : $defaultEventId;
-if ($eventId === false || $eventId <= 0 || $eventId > 999999999) {
+if ($eventId === false || $eventId <= 0 || $eventId > 1999999999) {
     http_response_code(400);
     echo json_encode(["error" => "Nieprawidłowy identyfikator turnieju (eventId)."]);
     exit;

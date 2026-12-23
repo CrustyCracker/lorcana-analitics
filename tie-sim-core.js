@@ -21,6 +21,11 @@
     /** Play Hub liczy MW% z podłogą 0,33 (nie 1/3): zgodne z 1633/1633 wierszami każdej rundy DLC London. */
     var MW_FLOOR = 0.33;
 
+    /** Melee ma podłogę dokładnie 1/3. */
+    function setMwFloor(value) {
+        MW_FLOOR = Number(value) || 0.33;
+    }
+
     function matchOutcomes(idProb) {
         const draw = P_DRAW + (Number(idProb) || 0) * (1 - P_DRAW);
         return [
@@ -480,6 +485,7 @@
 
     function executePreparedTieSimulation(ctx) {
         const input = ctx || {};
+        setMwFloor(input.mwFloor);
         if (canUseExactEnumeration(input)) {
             return executeExactTieSimulation(input);
         }
@@ -501,7 +507,8 @@
         executePreparedTieSimulation,
         executeMonteCarloTieSimulation,
         executeExactTieSimulation,
-        MW_FLOOR,
+        get MW_FLOOR() { return MW_FLOOR; },
+        setMwFloor,
         matchWinPct,
         idProbability
     };

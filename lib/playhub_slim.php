@@ -325,6 +325,9 @@ function lorcana_slim_standing(array $row, $inks = null) {
     if (isset($row['round_number'])) {
         $out['round_number'] = $row['round_number'];
     }
+    if (!empty($row['dropped'])) {
+        $out['dropped'] = true;
+    }
     return $out;
 }
 
