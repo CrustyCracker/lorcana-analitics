@@ -299,12 +299,23 @@ table { border-spacing: 0; }
 
 /* best offy */
 .best-offs { margin-bottom: 48px; }
-.best-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.best-table .best-who { width: 40%; white-space: normal; overflow-wrap: anywhere; }
+.best-pick { justify-content: flex-start; margin-top: 0; }
+.best-pick select { min-width: 260px; }
+.best-table td, .combo-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.best-table .best-who, .combo-table .best-who { width: 40%; white-space: normal; overflow-wrap: anywhere; }
+.best-table tbody tr { cursor: pointer; }
+.best-table tbody tr:hover td { background: var(--tile); }
+.best-table button.meta-name { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.combo-table { margin-top: 10px; }
+.combo-table small { display: block; color: var(--text-mute); font-size: 14px; }
+.combo-table .fight td:first-child { box-shadow: inset 3px 0 0 var(--gold); }
+.combo-table .out td { color: var(--text-mute); }
 /* Telefon: same symbole kolorów, bez numeru wiersza i liczby graczy. */
 @media (max-width: 600px) {
     .best-table .meta-name > span:last-child, .best-table tr > :first-child, .best-table tr > :last-child { display: none; }
-    .best-table td, .best-table th { padding-inline: 6px; }
+    .best-table td, .best-table th, .combo-table td, .combo-table th { padding-inline: 5px; }
+    .combo-table { font-size: 15px; }
+    .combo-table th { font-size: 12px; }
 }
 
 /* Worlds */

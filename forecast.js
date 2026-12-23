@@ -660,6 +660,30 @@ const Meta = (() => {
       }
       return [...best.values()].sort((x, y) => x.p.rank - y.p.rank);
     }
+    /**
+     * Gracze jednej talii i to, kto jeszcze walczy o jej best offa. d = stan rundy (pairings, roundNo, swissRounds, topCut),
+     * cup = wielkość top cutu (0 = bez pucharu), over = turniej skończony.
+     * W swissie walczy każdy, kto wygrywając resztę meczów dogoni punktami najlepszego albo wejdzie do top cutu;
+     * w top cucie ci, którzy jeszcze grają. fight = zbiór id, best = najlepszy teraz, settled = już wiadomo, kto wygrał.
+     */
+    function comboPlayers(inks, players, combo, d, { over = false, cup = 0, keyOf = k => k } = {}) {
+      const known = readInks(inks), ranked = (players || []).filter(p => p.rank);
+      const list = ranked.filter(p => { const [a, b] = (known.get(String(p.u)) || "").split("/"); return a && b && a !== b && keyOf(`${a}/${b}`) === combo; }).sort((x, y) => x.rank - y.rank);
+      if (!list.length) return { list, fight: new Set(), best: null, settled: true };
+      const game = new Map(), tables = d.pairings || [];
+      for (const m of tables) for (const p of [m.a, m.b]) if (p) game.set(p.u, m);
+      let fight = [];
+      if (over) fight = [];
+      else if (d.topCut) fight = list.filter(p => { const m = game.get(p.u); return m && (!m.done || m.bye || m.winner === p.u); });
+      else if (d.roundNo >= d.swissRounds && tables.every(m => m.done)) fight = list.filter(p => p.rank <= cup);
+      else {
+        const after = Math.max(0, d.swissRounds - d.roundNo), edge = cup ? ranked.map(p => p.pts).sort((x, y) => y - x)[cup - 1] : null;
+        const need = Math.min(list[0].pts, edge ?? Infinity);
+        fight = list.filter(p => { const m = game.get(p.u); return p.pts + (m ? 3 * (after + (m.done ? 0 : 1)) : 0) >= need; });
+      }
+      const best = fight.length === 1 ? fight[0] : list[0];
+      return { list, fight: new Set(fight.length ? fight.map(p => p.u) : [best.u]), best, settled: fight.length < 2 };
+    }
     /** Bilans "9-2-1" po dołożeniu skończonego meczu trwającej rundy: "w", "l", "d" albo null (jeszcze gra). */
     function addToRecord(rec, res) {
       const x = String(rec || "0-0-0").split("-").map(Number), i = { w: 0, l: 1, d: 2 }[res];
@@ -721,7 +745,7 @@ const Meta = (() => {
       return { size, rounds: [{ m: Array.from({ length: size / 2 }, (_, i) => ({ t: "", a: p[i], b: p[size - 1 - i], w: null, g: "", done: false })) }] };
     }
 
-    return { metaStages, bestOffs, addToRecord, seedOrder, bracketColumns, roundName, projectedBracket };
+    return { metaStages, bestOffs, comboPlayers, addToRecord, seedOrder, bracketColumns, roundName, projectedBracket };
 })();
 
 return { ...Cut, ...Live, ...Meta };

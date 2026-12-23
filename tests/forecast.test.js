@@ -163,3 +163,22 @@ test("best offy: najlepszy gracz każdej pary kolorów, bez jednokolorowych i ni
   assert.deepEqual(bestOffs("", p), []);
   assert.deepEqual([addToRecord("9-2-1", "d"), addToRecord("9-2-1", null), addToRecord("", "w")], ["9-2-2", "9-2-1", "1-0-0"]);
 });
+
+test("walka o best offa: punkty do odrobienia, top cut i koniec turnieju", () => {
+  const { comboPlayers } = F;
+  const inks = "1:amber/steel;2:amber/steel;3:amber/steel;4:amber/steel;5:amber;6:ruby/steel;7:amber/steel";
+  const P = [[1, 1, 30], [6, 2, 28], [2, 3, 27], [5, 4, 27], [3, 5, 24], [4, 6, 24], [7, 7, 21]].map(([u, rank, pts]) => ({ u, rank, pts }));
+  const m = (a, b, winner, draw) => ({ a: { u: a }, b: { u: b }, done: winner != null || !!draw, draw: !!draw, winner: winner ?? null });
+  const go = (d, o) => { const c = comboPlayers(inks, P, "amber/steel", d, o); return [c.list.length, [...c.fight].sort().join(), c.settled, c.best.u]; };
+  // Ostatnia runda: 27 + 3 dogania 30, a 24 + 3 już nie. Gracz 7 nie gra.
+  assert.deepEqual(go({ roundNo: 9, swissRounds: 9, pairings: [m(1, 6), m(2, 5), m(3, 4)] }), [5, "1,2", false, 1]);
+  // Dwie rundy do końca: dogonić może też 24.
+  assert.deepEqual(go({ roundNo: 8, swissRounds: 9, pairings: [m(1, 6), m(2, 5), m(3, 4)] }), [5, "1,2,3,4", false, 1]);
+  // Przegrany mecz tej rundy zabiera szansę.
+  assert.deepEqual(go({ roundNo: 9, swissRounds: 9, pairings: [m(1, 6), m(2, 5, 5), m(3, 4)] }), [5, "1", true, 1]);
+  // Top cut 4: walczy każdy, kto może do niego wejść.
+  assert.deepEqual(go({ roundNo: 9, swissRounds: 9, pairings: [m(1, 6), m(2, 5, 5), m(3, 4)] }, { cup: 4 }), [5, "1,2,3,4", false, 1]);
+  assert.deepEqual(go({ roundNo: 9, swissRounds: 9, pairings: [m(1, 6, 1)] }, { cup: 4 }), [5, "1,2", false, 1]);
+  assert.deepEqual(go({ roundNo: 10, swissRounds: 9, topCut: true, pairings: [m(1, 5, 5), m(6, 2)] }, { cup: 4 }), [5, "2", true, 2]);
+  assert.deepEqual(go({ roundNo: 9, swissRounds: 9, pairings: [m(1, 6)] }, { over: true }), [5, "1", true, 1]);
+});

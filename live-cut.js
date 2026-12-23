@@ -17,7 +17,7 @@
     const cutName = (size, soft) => `Top ${size}${soft ? ' + remisy' : ''}`;
     const atTables = (n) => `przy ${plural(n, 'stole', 'stołach', 'stołach')}`;
 
-    const S = { eventId: null, d: null, cut: null, f: null, none: false, key: '', edgePick: null, goal: null, p: 0.5, tie: new Map(), stage: null, metaAll: false, polesAll: false, open: {} };
+    const S = { eventId: null, d: null, cut: null, f: null, none: false, key: '', edgePick: null, goal: null, p: 0.5, tie: new Map(), stage: null, metaAll: false, combo: null, comboView: 'fight', comboAll: false, polesAll: false, open: {} };
 
     // ----- dane z serwera → stan turnieju dla forecast.js -----
     const isDlcEvent = (data) => {
@@ -126,7 +126,7 @@
         const prefs = app.readUiCutPrefs();
         const cut = { size: prefs.cutSize, soft: prefs.cutRule === 'soft' };
         const sig = `${serialOf(data)}|${app.getEffectiveTotalRounds(data)}|${cut.size}${cut.soft}`;
-        if (S.eventId !== eventId) Object.assign(S, { eventId, f: null, edgePick: null, goal: null, stage: null, metaAll: false, polesAll: false, d: null, cut: null });
+        if (S.eventId !== eventId) Object.assign(S, { eventId, f: null, edgePick: null, goal: null, stage: null, metaAll: false, combo: null, comboView: 'fight', comboAll: false, polesAll: false, d: null, cut: null });
         if (S.sig !== sig || !S.d) {
             if (!S.cut || S.cut.size !== cut.size || S.cut.soft !== cut.soft || (S.d && S.d.roundNo !== app.resolveActiveRound(data))) S.f = null;
             Object.assign(S, { sig, data, cut, d: toState(data) });
@@ -494,12 +494,44 @@
         for (const m of ahead ? d.pairings : []) if (m.done) for (const p of [m.a, m.b]) if (p) result.set(p.u, m.bye ? 'w' : m.draw ? 'd' : m.winner === p.u ? 'w' : 'l');
         const live = result.size ? app.getCachedLiveStandings() : [];
         const rows = live.length ? live : data.standings.standings;
+        const game = new Map();
+        for (const m of d.completed ? [] : d.pairings) for (const [me, opp] of [[m.a, m.b], [m.b, m.a]]) if (me) game.set(me.u, { m, opp });
+        // match_record jest po ostatniej skończonej rundzie, a record może już mieć wyniki trwającej.
         const players = rows.map((p) => {
             const u = idKey(p.player ? p.player.id : p.id);
-            return { u, id: p.player ? p.player.id : p.id, n: app.formatStandingsPlayerName(p), rank: p.liveRank || p.rank, pts: p.livePoints ?? p.match_points, rec: F.addToRecord(p.record || p.match_record, result.get(u)) };
+            return { u, n: app.formatStandingsPlayerName(p), rank: p.liveRank || p.rank, pts: p.livePoints ?? p.match_points, rec: F.addToRecord(p.match_record || p.record, result.get(u)), omw: p.opponent_match_win_percentage, gw: p.game_win_percentage, ogw: p.opponent_game_win_percentage };
         });
         const started = Number(data.standingsRound) > 0;
-        return { d, started, known: Boolean(inks), decks, rows: started ? F.bestOffs(inks, players) : [] };
+        return { d, inks, players, game, live: result.size > 0, started, known: Boolean(inks), decks, rows: started ? F.bestOffs(inks, players) : [] };
+    }
+    const deckName = (b, k) => (b.decks.get(k) || []).map((i) => i.name || i.key).join(' / ');
+    const pct1 = (v) => (v == null || v === '' ? '–' : `${comma(100 * v)}%`);
+    /** Co gracz robi w tej rundzie: "gra, stół 12, vs X" albo wynik. */
+    function gameText(g, u) {
+        if (!g) return '';
+        const { m, opp } = g;
+        const res = !m.done ? `gra${m.t && m.t !== '-1' ? `, stół ${m.t}` : ''}` : m.bye ? 'bye' : m.draw ? 'remis' : m.winner === u ? 'wygrana' : 'porażka';
+        return `${res}${opp ? ` vs ${opp.n}` : ''}`;
+    }
+    const COMBO_ROWS = 50;
+    function comboHtml(b) {
+        const c = F.comboPlayers(b.inks, b.players, S.combo, b.d, { over: b.d.completed, cup: b.d.cut || 0 });
+        const only = !c.settled && S.comboView !== 'all';
+        const list = only ? c.list.filter((p) => c.fight.has(p.u)) : c.list;
+        const shown = S.comboAll ? list : list.slice(0, COMBO_ROWS);
+        const why = b.d.topCut ? 'Walczą ci, którzy jeszcze grają w top cucie.' : `Walczy każdy, kto może jeszcze dogonić punktami najlepszego${b.d.cut ? ' albo wejść do top cutu' : ''}. Przy równych punktach decyduje OMW%, potem GW%, potem OGW%.`;
+        const tab = (view, text) => `<button type="button" data-live="comboView" data-view="${view}" class="${(view === 'fight') === only ? 'active' : ''}" aria-pressed="${(view === 'fight') === only}">${text}</button>`;
+        return `${c.settled ? verdict('ok', `Best off: ${esc(c.best.n)}`, `${c.best.rank}. miejsce, ${esc(c.best.rec)}. ${b.d.completed ? 'Turniej skończony.' : 'Nikt z tą talią go już nie wyprzedzi.'}`)
+            : verdict('info', `O best offa walczy ${plural(c.fight.size, 'osoba', 'osoby', 'osób')}`, `Najlepszy teraz: ${esc(c.best.n)}, ${c.best.rank}. miejsce. ${why}`)}
+            ${c.settled ? '' : `<div class="tabs">${tab('fight', `Walczą (${c.fight.size})`)}${tab('all', `Wszyscy z tą talią (${c.list.length})`)}</div>`}
+            <div class="table-responsive"><table class="mini-table combo-table">
+            <thead><tr><th>Miejsce</th><th>Gracz</th><th>Bilans</th><th>Pkt</th><th>OMW%</th><th>GW%</th><th>OGW%</th></tr></thead>
+            <tbody>${shown.map((p) => {
+        const g = gameText(b.game.get(p.u), p.u);
+        return `<tr class="${c.fight.has(p.u) ? 'fight' : 'out'}"><td><b>${p.rank}.</b></td><td class="best-who">${esc(p.n)}${g ? `<small>${esc(g)}</small>` : ''}</td><td>${esc(p.rec)}</td><td>${p.pts}</td><td>${pct1(p.omw)}</td><td>${pct1(p.gw)}</td><td>${pct1(p.ogw)}</td></tr>`;
+    }).join('')}</tbody></table></div>
+            ${list.length > COMBO_ROWS ? `<button type="button" class="btn-secondary" data-live="comboAll">${S.comboAll ? 'Pokaż mniej' : `Pokaż wszystkich (${list.length})`}</button>` : ''}
+            ${b.live ? '<p class="hint">Punkty i OMW% są z wynikami, które już spłynęły. GW% i OGW% po ostatniej skończonej rundzie.</p>' : ''}`;
     }
     function renderBestOffs(data) {
         const section = byId('bestOffsSection');
@@ -508,28 +540,30 @@
         const b = data && data.standings && data.standings.standings ? bestOffsOf(data) : null;
         section.hidden = !b || !b.known;
         if (section.hidden) { host.innerHTML = ''; return; }
-        const nameOf = (list) => list.map((i) => i.name || i.key).join(' / ');
-        host.innerHTML = `<p class="hint">Najwyższe miejsce, jakie ma gracz z daną parą kolorów. Talie jednokolorowe się nie liczą. ${b.d.completed ? 'Wyniki końcowe.' : 'Zmienia się z każdym wynikiem.'}</p>
-            ${!b.rows.length ? `<p class="hint">${b.started ? 'Nikt z dwukolorową talią nie ma jeszcze miejsca.' : 'Ranking pojawi się po pierwszej rundzie.'}</p>` : `<div class="table-responsive"><table class="mini-table best-table">
+        if (!b.rows.length) { host.innerHTML = `<p class="hint">${b.started ? 'Nikt z dwukolorową talią nie ma jeszcze miejsca.' : 'Ranking pojawi się po pierwszej rundzie.'}</p>`; return; }
+        const picked = b.rows.some((r) => r.k === S.combo);
+        const byName = b.rows.slice().sort((x, y) => deckName(b, x.k).localeCompare(deckName(b, y.k)));
+        host.innerHTML = `<label class="pick-row best-pick"><span>Talia</span><select data-live="combo"><option value="">Wszystkie talie: najlepszy gracz każdej</option>${byName.map((r) => `<option value="${esc(r.k)}"${r.k === S.combo ? ' selected' : ''}>${esc(deckName(b, r.k))} (${r.n})</option>`).join('')}</select></label>
+            ${picked ? comboHtml(b) : `<p class="hint">Wybierz talię, żeby zobaczyć jej graczy, ich tiebreakery i ilu jeszcze walczy o best offa. Talie jednokolorowe się nie liczą.</p>
+            <div class="table-responsive"><table class="mini-table best-table">
             <thead><tr><th>#</th><th>Talia</th><th>Najlepszy gracz</th><th>Miejsce</th><th>Bilans</th><th>Pkt</th><th>Graczy</th></tr></thead>
-            <tbody>${b.rows.map((r, i) => {
-        const list = b.decks.get(r.k) || [];
-        return `<tr><td>${i + 1}</td><td><span class="meta-name">${app.renderInkBadgesHtml(list)}<span>${esc(nameOf(list))}</span></span></td><td class="best-who">${esc(r.p.n)}</td><td><b>${r.p.rank}.</b></td><td>${esc(r.p.rec)}</td><td>${r.p.pts}</td><td>${r.n}</td></tr>`;
-    }).join('')}</tbody></table></div>`}`;
+            <tbody>${b.rows.map((r, i) => `<tr data-live="combo" data-combo="${esc(r.k)}"><td>${i + 1}</td><td><button type="button" class="meta-name" aria-label="${esc(deckName(b, r.k))}: pokaż graczy">${app.renderInkBadgesHtml(b.decks.get(r.k) || [])}<span>${esc(deckName(b, r.k))}</span></button></td><td class="best-who">${esc(r.p.n)}</td><td><b>${r.p.rank}.</b></td><td>${esc(r.p.rec)}</td><td>${r.p.pts}</td><td>${r.n}</td></tr>`).join('')}</tbody></table></div>`}`;
     }
 
     // ----- kliknięcia -----
+    function pickCombo(k) { S.combo = k || null; S.comboView = 'fight'; S.comboAll = false; renderBestOffs(S.data); }
     if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('change', (ev) => {
             const kind = ev.target && ev.target.dataset ? ev.target.dataset.live : null;
             if (kind === 'edge') { const v = ev.target.value; S.edgePick = v === '' || !S.edge ? null : { score: S.edge.score, play: Number(v) }; refresh(); }
+            if (kind === 'combo') pickCombo(ev.target.value);
             if (kind === 'p') { S.p = Number(ev.target.value); renderTie(); }
         });
         document.addEventListener('click', (ev) => {
             const el = ev.target && ev.target.closest ? ev.target.closest('[data-live],[data-player]') : null;
             if (!el) return;
             const kind = el.dataset.live;
-            if (kind === 'goal') { S.goal = el.dataset.goal; renderTie(); } else if (kind === 'stage') { S.stage = el.dataset.stage; app.renderTournamentMetaPanel(S.data); } else if (kind === 'metaAll') { S.metaAll = !S.metaAll; app.renderTournamentMetaPanel(S.data); } else if (kind === 'poles') { S.polesAll = !S.polesAll; renderPoles(); } else if (el.dataset.player) app.selectPlayerForTie(el.dataset.player);
+            if (kind === 'combo') { if (el.dataset.combo) pickCombo(el.dataset.combo); } else if (kind === 'comboView') { S.comboView = el.dataset.view; S.comboAll = false; renderBestOffs(S.data); } else if (kind === 'comboAll') { S.comboAll = !S.comboAll; renderBestOffs(S.data); } else if (kind === 'goal') { S.goal = el.dataset.goal; renderTie(); } else if (kind === 'stage') { S.stage = el.dataset.stage; app.renderTournamentMetaPanel(S.data); } else if (kind === 'metaAll') { S.metaAll = !S.metaAll; app.renderTournamentMetaPanel(S.data); } else if (kind === 'poles') { S.polesAll = !S.polesAll; renderPoles(); } else if (el.dataset.player) app.selectPlayerForTie(el.dataset.player);
         });
         document.addEventListener('toggle', (ev) => { const k = ev.target && ev.target.dataset && ev.target.dataset.fold; if (k) S.open[k] = ev.target.open; }, true);
     }
