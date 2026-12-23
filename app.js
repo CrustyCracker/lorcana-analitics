@@ -3553,6 +3553,7 @@ function applyLoadedTournamentData(data, opts = {}) {
             renderOfficialStandingsTable(data.standings?.standings || [], cutSize, cutRule);
             maybeRefreshDrawnBracket(cachedLiveStandings, cutSize);
             renderTournamentMetaPanel(data, cachedLiveStandings);
+            liveCut()?.renderBestOffs(data);
             stampStandingsEventMarker(data.eventId);
         } else {
             // Empty/upcoming: clear secondary panels the same way LIVE already clears.
@@ -3566,6 +3567,7 @@ function applyLoadedTournamentData(data, opts = {}) {
             );
             renderOfficialStandingsTable(data.standings?.standings || [], cutSize, cutRule);
             renderTournamentMetaPanel(data, data.standings?.standings || []);
+            liveCut()?.renderBestOffs(data);
             stampStandingsEventMarker(data.eventId);
         }
         renderTopCutPredictionPanel(data);

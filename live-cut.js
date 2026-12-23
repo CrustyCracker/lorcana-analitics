@@ -432,7 +432,7 @@
     }
     function stagesOf(data) {
         const d = S.d && S.data === data ? S.d : toState(data);
-        if (!d) return { stages: [], decks: new Map() };
+        if (!d) return { stages: [], decks: new Map(), inks: '' };
         const decks = new Map();
         const inks = [];
         const known = app.loadPlayerInksCache(app.normalizeEventIdDigits(data.eventId));
@@ -454,7 +454,7 @@
             d2: two && d.roundNo > d.day1Rounds ? join(d.day1Rounds + 1) : '',
             top: d.roundNo > d.swissRounds ? join(d.swissRounds + 1) : ''
         }).filter((s) => s.known);
-        return { stages, decks };
+        return { stages, decks, inks: inks.join(';') };
     }
     const META_ROWS = 10;
     function metaHtml(data) {
@@ -482,6 +482,42 @@
             <div><h4 class="sub-title">Kolory</h4><ul class="meta-list">${[...singles.values()].sort((a, b) => b.n - a.n).map((x) => row(app.renderInkBadgesHtml([x.ink]), x.ink.name || x.ink.key, x.n, (100 * x.n) / s.known, `background:${app.resolveInkHex(x.ink)}`)).join('')}</ul></div></div>`;
     }
 
+    // ----- best offy: najlepszy wynik każdej dwukolorowej talii -----
+    function bestOffsOf(data) {
+        const d = S.d && S.data === data ? S.d : toState(data);
+        if (!d || data.hasInkPairings === false) return null;
+        const { inks, decks } = stagesOf(data);
+        // W swissie liczą się wyniki trwającej rundy (jak w tabeli na żywo), w top cucie i po turnieju oficjalne miejsca.
+        const official = d.topCut || d.completed;
+        const ahead = !official && d.roundNo > (Number(data.standingsRound) || 0);
+        const result = new Map();
+        for (const m of ahead ? d.pairings : []) if (m.done) for (const p of [m.a, m.b]) if (p) result.set(p.u, m.bye ? 'w' : m.draw ? 'd' : m.winner === p.u ? 'w' : 'l');
+        const live = result.size ? app.getCachedLiveStandings() : [];
+        const rows = live.length ? live : data.standings.standings;
+        const players = rows.map((p) => {
+            const u = idKey(p.player ? p.player.id : p.id);
+            return { u, id: p.player ? p.player.id : p.id, n: app.formatStandingsPlayerName(p), rank: p.liveRank || p.rank, pts: p.livePoints ?? p.match_points, rec: F.addToRecord(p.record || p.match_record, result.get(u)) };
+        });
+        const started = Number(data.standingsRound) > 0;
+        return { d, started, known: Boolean(inks), decks, rows: started ? F.bestOffs(inks, players) : [] };
+    }
+    function renderBestOffs(data) {
+        const section = byId('bestOffsSection');
+        const host = byId('bestOffsRoot');
+        if (!section || !host) return;
+        const b = data && data.standings && data.standings.standings ? bestOffsOf(data) : null;
+        section.hidden = !b || !b.known;
+        if (section.hidden) { host.innerHTML = ''; return; }
+        const nameOf = (list) => list.map((i) => i.name || i.key).join(' / ');
+        host.innerHTML = `<p class="hint">Najwyższe miejsce, jakie ma gracz z daną parą kolorów. Talie jednokolorowe się nie liczą. ${b.d.completed ? 'Wyniki końcowe.' : 'Zmienia się z każdym wynikiem.'}</p>
+            ${!b.rows.length ? `<p class="hint">${b.started ? 'Nikt z dwukolorową talią nie ma jeszcze miejsca.' : 'Ranking pojawi się po pierwszej rundzie.'}</p>` : `<div class="table-responsive"><table class="mini-table best-table">
+            <thead><tr><th>#</th><th>Talia</th><th>Najlepszy gracz</th><th>Miejsce</th><th>Bilans</th><th>Pkt</th><th>Graczy</th></tr></thead>
+            <tbody>${b.rows.map((r, i) => {
+        const list = b.decks.get(r.k) || [];
+        return `<tr><td>${i + 1}</td><td><span class="meta-name">${app.renderInkBadgesHtml(list)}<span>${esc(nameOf(list))}</span></span></td><td class="best-who">${esc(r.p.n)}</td><td><b>${r.p.rank}.</b></td><td>${esc(r.p.rec)}</td><td>${r.p.pts}</td><td>${r.n}</td></tr>`;
+    }).join('')}</tbody></table></div>`}`;
+    }
+
     // ----- kliknięcia -----
     if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('change', (ev) => {
@@ -498,5 +534,5 @@
         document.addEventListener('toggle', (ev) => { const k = ev.target && ev.target.dataset && ev.target.dataset.fold; if (k) S.open[k] = ev.target.open; }, true);
     }
 
-    return { toState, update, player, lastIn, line, renderTie, mustPlayHtml, metaHtml, stagesOf, _state: S };
+    return { toState, update, player, lastIn, line, renderTie, mustPlayHtml, metaHtml, stagesOf, bestOffsOf, renderBestOffs, _state: S };
 });

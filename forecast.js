@@ -645,6 +645,28 @@ const Meta = (() => {
       return out;
     }
 
+    /**
+     * Best offy: najlepszy gracz każdej dwukolorowej talii, od najwyższego miejsca. Talie jednokolorowe się nie liczą.
+     * players: [{ u, rank, … }]. Wynik: [{ k, n, p }], n = ilu graczy z tabeli gra tą talią, p = najlepszy z nich.
+     */
+    function bestOffs(inks, players, keyOf = k => k) {
+      const known = readInks(inks), best = new Map();
+      for (const p of players || []) {
+        const [a, b] = (known.get(String(p.u)) || "").split("/");
+        if (!a || !b || a === b || !p.rank) continue;
+        const k = keyOf(`${a}/${b}`), x = best.get(k);
+        if (!x) best.set(k, { k, n: 1, p });
+        else { x.n++; if (p.rank < x.p.rank) x.p = p; }
+      }
+      return [...best.values()].sort((x, y) => x.p.rank - y.p.rank);
+    }
+    /** Bilans "9-2-1" po dołożeniu skończonego meczu trwającej rundy: "w", "l", "d" albo null (jeszcze gra). */
+    function addToRecord(rec, res) {
+      const x = String(rec || "0-0-0").split("-").map(Number), i = { w: 0, l: 1, d: 2 }[res];
+      if (i != null) x[i] = (x[i] || 0) + 1;
+      return [x[0] || 0, x[1] || 0, x[2] || 0].join("-");
+    }
+
     // Kolejność rozstawienia w drabince: [1, 8, 4, 5, 2, 7, 3, 6] dla 8 graczy.
     function seedOrder(size) {
       let o = [1];
@@ -699,7 +721,7 @@ const Meta = (() => {
       return { size, rounds: [{ m: Array.from({ length: size / 2 }, (_, i) => ({ t: "", a: p[i], b: p[size - 1 - i], w: null, g: "", done: false })) }] };
     }
 
-    return { metaStages, seedOrder, bracketColumns, roundName, projectedBracket };
+    return { metaStages, bestOffs, addToRecord, seedOrder, bracketColumns, roundName, projectedBracket };
 })();
 
 return { ...Cut, ...Live, ...Meta };

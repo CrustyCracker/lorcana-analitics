@@ -154,3 +154,12 @@ test("meta: dzień 1, dzień 2 i top cut liczone z tych samych talii", () => {
   const s = F.metaStages({ n: 5, two: true, inks: "1:amber/steel;2:amber/steel;3:ruby/sapphire", d2: "1,3", top: "3" });
   assert.deepEqual(s.map(x => [x.id, x.known, x.n]), [["d1", 3, 5], ["d2", 2, 2], ["top", 1, 1]]);
 });
+
+test("best offy: najlepszy gracz każdej pary kolorów, bez jednokolorowych i nieznanych", () => {
+  const { bestOffs, addToRecord } = F;
+  const p = [[1, 9], [2, 3], [3, 1], [4, 2], [5, 5], [6, null]].map(([u, rank]) => ({ u, rank }));
+  const rows = bestOffs("1:amber/steel;2:steel/amber;3:ruby;5:ruby/sapphire;6:amber/ruby", p, k => k.split("/").sort().join("/"));
+  assert.deepEqual(rows.map(r => [r.k, r.n, r.p.u]), [["amber/steel", 2, 2], ["ruby/sapphire", 1, 5]]);
+  assert.deepEqual(bestOffs("", p), []);
+  assert.deepEqual([addToRecord("9-2-1", "d"), addToRecord("9-2-1", null), addToRecord("", "w")], ["9-2-2", "9-2-1", "1-0-0"]);
+});

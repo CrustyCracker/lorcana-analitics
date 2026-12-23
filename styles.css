@@ -297,6 +297,16 @@ table { border-spacing: 0; }
 .meta-bar-track { height: 10px; background: rgba(0, 0, 0, .35); }
 .meta-bar-fill { height: 100%; background: var(--gold); }
 
+/* best offy */
+.best-offs { margin-bottom: 48px; }
+.best-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.best-table .best-who { width: 40%; white-space: normal; overflow-wrap: anywhere; }
+/* Telefon: same symbole kolorów, bez numeru wiersza i liczby graczy. */
+@media (max-width: 600px) {
+    .best-table .meta-name > span:last-child, .best-table tr > :first-child, .best-table tr > :last-child { display: none; }
+    .best-table td, .best-table th { padding-inline: 6px; }
+}
+
 /* Worlds */
 .worlds-hub__schedule, .worlds-hub__meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 14px 0; }
 .worlds-day, .worlds-meta-card, .worlds-deck-panel { padding: 12px 14px; background: var(--row); }
