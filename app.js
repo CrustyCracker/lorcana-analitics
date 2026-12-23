@@ -4881,8 +4881,10 @@ function processStandings(data, opts = {}) {
         roundsLeftLabel = "Nie rozpoczęty";
     } else if (isTopCutPhase) {
         roundsLeftLabel = "Swiss skończony";
-    } else if (isCompleted || (!isLiveRoundInProgress && roundsLeftCount === 0)) {
+    } else if (isCompleted) {
         roundsLeftLabel = "Turniej zakończony";
+    } else if (!isLiveRoundInProgress && roundsLeftCount === 0) {
+        roundsLeftLabel = "Swiss skończony";
     } else if (roundsLeftCount === 0) {
         roundsLeftLabel = "Ostatnia runda!";
     } else if (roundsLeftCount === 1) {
@@ -6533,7 +6535,9 @@ function openOmwpInspector(playerId) {
         const safeOppName = escapeHtml(oppName);
         const liveMatch = liveMatchOf.get(String(oppId)) || null;
         const isOppStillPlaying = Boolean(liveMatch && !isMatchComplete(liveMatch));
-        const oppPts = Number(liveById.get(String(oppId))?.livePoints ?? oppStanding?.match_points ?? 0);
+        // Po starcie pucharu tabela Play Hub zawiera też punkty z Top Cutu, a te nie liczą się do OMW% ze Swissa.
+        const oppPast = !inSwiss ? past?.get(String(oppId)) : null;
+        const oppPts = oppPast ? pointsFromHistory(oppPast) : Number(liveById.get(String(oppId))?.livePoints ?? oppStanding?.match_points ?? 0);
         const oppPlayed = (past?.get(String(oppId))?.played ?? roundsPlayedFromRecord(oppStanding, baseRound))
             + (liveMatch && !isOppStillPlaying ? 1 : 0);
         const oppRecord = escapeHtml(oppStanding ? (oppStanding.record || oppStanding.match_record || `${oppStanding.user_event_status?.matches_won || 0}-${oppStanding.user_event_status?.matches_lost || 0}`) : "-");
@@ -7503,14 +7507,15 @@ function generateTopCutBracket(liveStandings, cutSize = 8) {
     return { bracketSize, pairings };
 }
 
+const pointsFromHistory = (h) => h.rounds.reduce((acc, r) => acc + ({ WIN: 3, BYE: 3, TIE: 1 }[r.outcome] || 0), 0);
+
 /** Dokładna kolejność po Swissie policzona z samych wyników; null bez pełnej historii. GW% nie znamy, remis OMW% jest praktycznie niemożliwy. */
 function getSwissOrderFromHistory(data, swissRounds) {
     const hist = buildOpponentHistory(data, swissRounds);
     if (!hist) return null;
     const core = getTieSimCore();
-    const gain = { WIN: 3, BYE: 3, TIE: 1 };
     const pts = new Map();
-    hist.forEach((h, id) => pts.set(id, h.rounds.reduce((acc, r) => acc + (gain[r.outcome] || 0), 0)));
+    hist.forEach((h, id) => pts.set(id, pointsFromHistory(h)));
     const omw = new Map();
     hist.forEach((h, id) => omw.set(id, h.opponents.length
         ? h.opponents.reduce((acc, o) => acc + core.matchWinPct(pts.get(o), hist.get(o).played), 0) / h.opponents.length
