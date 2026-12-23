@@ -361,8 +361,8 @@ Symuluje działanie algorytmu Swiss pairing dla następnej rundy ($R+1$):
 Aplikacja posiada wbudowany pakiet testów jednostkowych i symulacji scenariuszowych oparty o wbudowany silnik `node:test`:
 
 ```bash
-# Uruchomienie wszystkich testów
-node --test tests/
+# Uruchomienie wszystkich testów (testy serwera wymagają PHP w PATH, XAMPP albo PHP_BIN; bez PHP są pomijane)
+npm test
 
 # Uruchomienie dedykowanego testu scenariusza R8 (Terry vs Crusty)
 node --test tests/scenario-terry-crusty-r8.test.js
