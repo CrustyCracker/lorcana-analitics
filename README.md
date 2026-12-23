@@ -174,49 +174,12 @@ Jeżeli obaj sparowani gracze w rundzie finałowej przekraczają szacowany próg
 
 Algorytm nie ogranicza się do oceny "co da remis w tym meczu". Analizuje całe drzewo scenariuszy wielorundowych.
 
-### Projekcja progu wejścia (Projected Bubble Score)
-Na bieżąco wyliczany jest szacowany ostateczny próg punktowy Cutu:
-$$\text{Projected Final Bubble} = \left\lceil \frac{\text{Punkty gracza na pozycji Cut}}{\max(1, \text{activeRound})} \times \text{totalRounds} \right\rceil$$
+### Przewidywany cut (`forecast.js`)
+Cały turniej jest rozgrywany do końca swissa tysiące razy: z prawdziwymi parami tej rundy, wpisanymi wynikami i umawianymi remisami przy bezpiecznych stołach. Z tego wychodzi najczęstszy próg w punktach, jego szansa oraz szansa i miejsce każdego gracza. Liczenie idzie w tle (`forecast-worker.js`) i powtarza się po każdym nowym wyniku.
 
-Na przykład: jeśli po rundzie 4 na progu Top 4 potrzeba 9 punktów w turnieju 6-rundowym:
-$$\text{Projected Bubble} = \left\lceil \frac{9}{4} \times 6 \right\rceil = \lceil 13.5 \rceil = 14 \text{ pkt}$$
+Domyślny cut: DLC z top cutem to top 32 i wszyscy z tyloma samymi punktami, DLC bez top cutu to top 8, Set Champ to top 4 przy 9–16 graczach i top 8 od 17. Reszta bierze ustawienie z `/admin`. Własny wybór zapisuje się w przeglądarce osobno dla każdego turnieju.
 
-### Analiza ścieżek wielorundowych (Multi-Round Scenarios)
-
-Gdy do końca turnieju pozostały **2 lub więcej meczów** (`matchesLeft >= 2`), moduł [`renderMultiRoundScenarios`](file:///c:/xampp/htdocs/lorcana-analitics/app.js#L1133) testuje 5 fundamentalnych ścieżek punktowych:
-
-| Scenariusz | Zmiana Pkt | Opis Taktyczny | Interpretacja Algorytmu |
-| :--- | :---: | :--- | :--- |
-| **2x TIE (2x ID)** | `+2 pkt` | Dwa celowe remisy z rzędu | Test, czy gracz ma tak bezpieczną pozycję, że może zremisować bieżący i następny mecz bez ryzyka. |
-| **1x WIN + 1x TIE** | `+4 pkt` | Wygrana teraz + remis potem (lub odwrotnie) | Strategia "Win and In": wygranie jednego meczu otwiera drogę do bezpiecznego ID w rundzie finałowej. |
-| **1x WIN + 1x LOSS** | `+3 pkt` | 1 zwycięstwo i 1 porażka | Margines błędu: czy po jednej porażce pojedyncze zwycięstwo wystarczy do awansu? |
-| **1x TIE + 1x LOSS** | `+1 pkt` | 1 remis i 1 porażka | Scenariusz awaryjny (zwykle niewystarczający). |
-| **2x WIN** | `+6 pkt` | Dwa zwycięstwa (komplet) | Maksymalny pułap punktowy — czy gracz ma jeszcze jakiekolwiek matematyczne szanse na Cut? |
-
-#### Horyzont 3 rund do przodu (`matchesLeft >= 3`)
-W przypadku 3 rund do końca system zestawia bieżące punkty gracza z prognozowanym progiem finałowym (`projectedBubble`):
-- **Wymóg punktowy**: $\Delta P = \text{Projected Bubble} - \text{livePoints}$
-- Jeśli $\Delta P \le 3$: Wystarczy **1x WIN + 2x TIE** (+5 pkt) lub **1x WIN + 1x TIE + 1x LOSS** (+4 pkt).
-- Jeśli $\Delta P \in (3, 6]$: Konieczne minimum **2x WIN** (+6 pkt) lub **2x WIN + 1x TIE** (+7 pkt).
-- Jeśli $\Delta P > 6$: Gracz musi zrobić **3x WIN** (+9 pkt) — algorytm natychmiast oznacza gracza etykietą *Wymaga kompletu zwycięstw*.
-
-### Drzewo decyzyjne i rekomendacje taktyczne
-
-```mermaid
-graph TD
-    Start["Analiza matchesLeft"] --> Check2{"matchesLeft >= 2?"}
-    
-    Check2 -->|TAK: 2 lub 3 rundy| DT_Eval{"Szansa przy 2x TIE"}
-    DT_Eval -->|>= 85% i Rywal >= 85%| RecDoubleSafe["🤝 PODWÓJNY ZŁOTY REMIS<br/>Zaproponuj ID już teraz. Obaj wchodzicie!"]
-    DT_Eval -->|>= 75% ale Rywal < 50%| RecDoubleAsym["⚠️ ASYMETRIA TABELI<br/>Remis premiuje Ciebie, ale rywal potrzebuje 3 pkt.<br/>Przygotuj się na odmowę i twardą grę!"]
-    DT_Eval -->|< 50% oraz 1W+1T >= 75%| RecNeedWin["🎯 2x TIE TO ZA MAŁO<br/>Musisz powalczyć o 1 wygraną (1W+1T daje Cut).<br/>Nie bierz remisu teraz!"]
-    DT_Eval -->|2x WIN < 40%| RecDead["🛑 POZA ZASIĘGIEM CUTU<br/>Nawet komplet zwycięstw nie daje awansu."]
-    
-    Check2 -->|NIE: Decydujący mecz (1 runda)| Final_Eval{"Szansa przy 1x TIE"}
-    Final_Eval -->|>= 85% i Rywal >= 85%| RecFinalSafe["🤝 OBOPÓLNY ZŁOTY REMIS (ID)<br/>Bierz remis bez grania – 100% awans obu graczy."]
-    Final_Eval -->|>= 70% ale Rywal < 50%| RecFinalAsym["⚠️ ASYMETRIA STOŁU<br/>Ty wchodzisz po remisie, rywal odpada.<br/>Rywal odrzuci ID – graj o zwycięstwo!"]
-    Final_Eval -->|< 50%| RecMustWin["🛑 NIE BIERZ REMISU<br/>Remis wyrzuca Cię z Top Cutu.<br/>Jedyna droga to WIN (3 pkt)!"]
-```
+W ostatniej rundzie DLC strona podaje, ile stołów na granicy musi zagrać bez remisu, żeby cut nie wzrósł, i czy wystarczą do tego sami Polacy.
 
 ---
 
@@ -279,27 +242,21 @@ sequenceDiagram
   - Przeliczanie punktacji na żywo (`livePoints`).
   - Wyliczanie tiebreakerów OMWP i GWP.
   - Wykonywanie symulacji Monte Carlo [`runLiveTieSimulation`](file:///c:/xampp/htdocs/lorcana-analitics/app.js#L1198).
-  - Wycenę scenariuszy wielorundowych [`renderMultiRoundScenarios`](file:///c:/xampp/htdocs/lorcana-analitics/app.js#L1133).
-  - Generowanie porad taktycznych [`updateRecommendationBanner`](file:///c:/xampp/htdocs/lorcana-analitics/app.js#L1474).
   - Filtrowanie polskich zawodników (flagi, emoji gór/szczura, tagi teamów `GPL`, `M7`, `OSA`, `LV`, `Q2W` itd.).
   - Etykiety stanu awansu (`getCutStatusBadge`) i filtry statusów.
   - Inspektora tiebreakerów OMWP (`openOmwpInspector`) z analizą rywali i reguły floor 33.3%.
   - Symulator parowań szwajcarskich na kolejną rundę (`recalculateNextRoundPairingsPredictor`).
-- [`index.html`](file:///c:/xampp/htdocs/lorcana-analitics/index.html): Nowoczesny, w pełni responsywny interfejs zoptymalizowany pod kątem smartfonów z modalem OMWP i kafelkami symulatora parowań.
+- `forecast.js`, `forecast-worker.js`: przewidywany cut, szanse graczy, stoły do zagrania, meta dni DLC.
+- `live-cut.js`: ekran cutu, „remis czy gra”, lista Polaków i meta. Bierze dane z `app.js`, a liczby z `forecast.js`.
+- `styles.css`: wygląd strony głównej i `/tests`.
+- `index.html`: układ strony.
 
 ---
 
 ## 🌟 Zaawansowane Moduły Turniejowe
 
-### 1. 🏷️ Etykiety Stanu Awansu w Tabeli (Cut Status Badges)
-W tabeli LIVE każdy gracz otrzymuje dynamiczną, kolorową odznakę określającą jego status:
-- 🔒 **LOCKED**: Awans w 100% gwarantowany (nawet przy podwójnym remisie lub porażkach).
-- 🎯 **WIN & IN**: Wygrana w meczu daje pewne wejście do Top Cutu ($\ge 75\%$).
-- 🤝 **SAFE ID**: Gracz może bezpiecznie zaproponować i przyjąć remis.
-- 🟡 **BUBBLE**: Gracz na granicy odcięcia – o awansie zdecydują ułamki procenta OMWP.
-- ⚠️ **MUST WIN OUT**: Gracz musi wygrać wszystkie pozostałe mecze turnieju.
-- 💀 **ELIMINATED**: Brak matematycznych szans na awans do Cutu.
-- **Szybkie filtry**: Możliwość przefiltrowania tabeli do graczy walczących o Cut (`🎯 W grze o Cut`) lub wyłącznie strefy Bubble (`🟡 Tylko Bubble`).
+### 1. Szansa w tabeli
+Kolumna „Szansa” pokazuje szansę na wybrany cut, a „Na koniec” przewidywane miejsce po swissie.
 
 ### 2. 🕵️ Inspektor Tiebreakerów (OMWP / GW% / OGW% Inspector)
 Kliknięcie w pole tiebreakerów w dowolnej tabeli lub przycisk **„🔍 Inspektor Tiebreakerów”** otwiera pełne okno analityczne:

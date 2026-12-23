@@ -86,7 +86,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.match(indexHtml, /data-tie-goal="gaston"/);
         assert.match(indexHtml, /id="frontSoftEucHost"/);
         assert.match(indexHtml, /id="playerSearchInput"/);
-        assert.match(indexHtml, /app\.js\?v=20261224fixes/);
+        assert.match(indexHtml, /app\.js\?v=20261224cut/);
     });
 
     it('katalog MAIN1: Top8/Top16 hard + Continentals soft32 + Gaston soft64', () => {
@@ -98,7 +98,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.equal(cat.length, 4);
         assert.equal(cat[0].cutSize, 8);
         assert.equal(cat[0].cutRule, 'hard');
-        assert.match(cat[1].label, /Top 16.*mata/i);
+        assert.match(cat[1].sub, /mata/i);
         assert.equal(cat[1].cutRule, 'hard');
         assert.equal(cat[2].key, 'continentals');
         assert.equal(cat[2].cutSize, 32);
@@ -106,7 +106,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.equal(cat[3].key, 'gaston');
         assert.equal(cat[3].cutSize, 64);
         assert.equal(cat[3].cutRule, 'soft');
-        assert.equal(getDefaultTieGoalKeyForMode('MAIN1'), 'top8');
+        assert.equal(getDefaultTieGoalKeyForMode('MAIN1'), 'continentals');
     });
 
     it('katalog MAIN2: Top8 hard (EUC) + Top32 hard (Madam Mim); bez soft', () => {
@@ -116,7 +116,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.equal(cat.length, 2);
         assert.equal(cat[0].cutSize, 8);
         assert.equal(cat[0].cutRule, 'hard');
-        assert.match(cat[0].sub, /EUC/i);
+        assert.match(cat[0].sub, /zaproszenie/i);
         assert.equal(cat[1].cutSize, 32);
         assert.equal(cat[1].cutRule, 'hard');
         assert.match(cat[1].sub, /Madam Mim/i);
@@ -206,7 +206,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         rebuildTieGoalPicker('MAIN1');
         assert.equal((els.get('tieGoalPicker').innerHTML.match(/data-tie-goal=/g) || []).length, 4);
         assert.match(els.get('tieGoalPicker').innerHTML, /data-tie-goal="gaston"/);
-        assert.match(els.get('tieGoalPicker').innerHTML, /Continentals/);
+        assert.match(els.get('tieGoalPicker').innerHTML, /Top 32 \+ remisy/);
 
         rebuildTieGoalPicker('MAIN2');
         assert.equal((els.get('tieGoalPicker').innerHTML.match(/data-tie-goal=/g) || []).length, 2);
@@ -231,8 +231,8 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.equal(front.style.display, 'block');
         assert.ok(String(front.innerHTML).length > 0);
         assert.equal((els.get('tieGoalPicker').innerHTML.match(/data-tie-goal=/g) || []).length, 4);
-        assert.equal(els.get('cutSize').value, '8');
-        assert.equal(els.get('cutRule').value, 'hard');
+        assert.equal(els.get('cutSize').value, '32');
+        assert.equal(els.get('cutRule').value, 'soft');
 
         applyTournamentSelection(siteConfig.tournaments[1], { track: false, clearLocalCut: true });
         assert.equal(front.style.display, 'none');
@@ -244,7 +244,7 @@ describe('Can I Tie — cel strategii per tryb (MAIN1 / MAIN2 / other)', () => {
         assert.equal(front.style.display, 'none');
         assert.equal((els.get('tieGoalPicker').innerHTML.match(/data-tie-goal=/g) || []).length, 5);
 
-        refreshModeDependentTieUi({ applyDefaultGoal: false, triggerRecalc: false });
+        refreshModeDependentTieUi();
         syncFrontSoftEucHost();
     });
 });

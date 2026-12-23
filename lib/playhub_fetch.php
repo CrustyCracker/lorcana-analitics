@@ -546,6 +546,9 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
     // Worlds: 3 SWISS phases (3+4+4) + RANKED_SINGLE_ELIMINATION Top 8.
     // Old code used max(count(phase.rounds)) → 4 during Infinity while Swiss is 11.
     $swissPhaseRoundSum = 0;
+    // Rundy kolejnych dni (np. [8, 7] na DLC) i wielkość top cutu; null = turniej bez pucharu.
+    $swissPhases = [];
+    $topCutSize = null;
 
     if (isset($eventData['tournament_phases'])) {
         foreach ($eventData['tournament_phases'] as $phase) {
@@ -557,6 +560,9 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
             $roundsArr = isset($phase['rounds']) && is_array($phase['rounds']) ? $phase['rounds'] : [];
             if ($roundType === 'SWISS') {
                 $swissPhaseRoundSum += $declared > 0 ? $declared : count($roundsArr);
+                $swissPhases[] = $declared > 0 ? $declared : count($roundsArr);
+            } elseif ($roundType !== '' && $topCutSize === null) {
+                $topCutSize = (int)($phase['rank_required_to_enter_phase'] ?? 0) ?: null;
             } elseif ($roundType === '' && count($roundsArr) > 0) {
                 // Legacy payloads without round_type: count concrete rounds only.
                 $swissPhaseRoundSum += count($roundsArr);
@@ -711,6 +717,8 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
         'standingsRound' => $standingsRoundNumber,
         'activeRound' => $activeRoundNumber,
         'totalRounds' => $totalRounds,
+        'swissPhases' => $swissPhases,
+        'topCutSize' => $topCutSize,
         'roundsFetchMode' => $roundsMode,
         'roundsFetched' => array_map('intval', array_keys($roundsMatches)),
         'hasTokenConfigured' => !empty($authToken),

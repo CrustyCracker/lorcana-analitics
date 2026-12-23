@@ -203,7 +203,7 @@
     }
 
     function playerRank(player, indexFallback) {
-        const r = Number(player?.rank ?? player?.liveRank);
+        const r = Number(player?.liveRank ?? player?.rank);
         if (Number.isFinite(r) && r > 0) return r;
         return (indexFallback != null ? indexFallback + 1 : 9999);
     }
@@ -312,7 +312,8 @@
             day1Done,
             roundsLeftDay1,
             phase,
-            hasTopCut
+            hasTopCut,
+            midRound
         } = ctx;
 
         const base = {
@@ -419,7 +420,7 @@
             const gatePts = gatekeeperPointsForHardRank(standings, topN);
 
             // After Swiss (or in Top8 / complete): hard places are settled by TB — no orange „fighting”.
-            if (swissDone || roundsLeft <= 0) {
+            if (swissDone || (roundsLeft <= 0 && !midRound)) {
                 if (rank <= topN) {
                     const phaseNote = phase === 'topcut'
                         ? (hasTopCut
@@ -441,7 +442,7 @@
                     status: 'in_play',
                     note: hasTopCut === false
                         ? `Jesteś #${rank}/${topN} na żywo — jeszcze ${roundsLeft} rund Swiss; hard Top ${topN} pada po TB na końcu (bez playoffów).`
-                        : `Jesteś #${rank}/${topN} na żywo — jeszcze ${roundsLeft} rund Swiss, TB mogą przestawić.`
+                        : `Jesteś #${rank}/${topN} na żywo, zostało rund: ${roundsLeft}.`
                 });
             }
             if (maxReachablePoints(points, roundsLeft) < gatePts) {
@@ -530,17 +531,27 @@
             points,
             wins,
             rank,
-            roundsLeft,
+            roundsLeft: opts.playerDone ? Math.max(0, roundsLeft - 1) : roundsLeft,
+            midRound: Boolean(opts.midRound),
             standings,
             cutSize,
             cutRule,
             swissDone,
             day1Done,
-            roundsLeftDay1,
+            roundsLeftDay1: opts.playerDone ? Math.max(0, roundsLeftDay1 - 1) : roundsLeftDay1,
             phase,
             hasTopCut: Boolean(format.hasTopCut)
         };
-        const rungs = (ladder.rungs || []).map((r) => evaluateRung(r, ctx));
+        const rungs = (ladder.rungs || []).map((r) => {
+            const out = evaluateRung(r, ctx);
+            if (!ctx.midRound || swissDone || !['soft_invite', 'hard_rank', 'mode_cut'].includes(r.kind)) return out;
+            // Runda trwa: miejsce jest pewne tylko wtedy, gdy mówi to symulacja całej tabeli.
+            const topN = r.kind === 'mode_cut' ? cutSize : Number(r.topN);
+            const softRung = r.kind === 'soft_invite' || (r.kind === 'mode_cut' && cutRule === 'soft');
+            const sure = opts.sureCut && topN >= opts.sureCut.size && (softRung || !opts.sureCut.soft);
+            if (sure) return Object.assign(out, { status: 'locked', note: 'Pewne przy każdym wyniku tej rundy.' });
+            return out.status === 'locked' ? Object.assign(out, { status: 'in_play', note: 'Teraz tak, ale runda jeszcze trwa.' }) : out;
+        });
         const groups = {
             locked: rungs.filter((r) => r.status === 'locked'),
             in_play: rungs.filter((r) => r.status === 'in_play'),

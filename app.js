@@ -227,21 +227,12 @@ function runTieSimulationAsync(input) {
     });
 }
 
-function updateActiveEventDisplay(eventId, algo) {
+function updateActiveEventDisplay(eventId) {
     if (typeof document === 'undefined') return;
     const el = document.getElementById('activeEventDisplay');
     if (!el) return;
-    const id = String(eventId || '').replace(/\D/g, '') || '—';
-    const algorithm = algo || siteConfig.predictionAlgorithm || 'hybrid';
-    const t = activeTournament || findTournamentByEventId(id);
-    const name = t?.name ? String(t.name) : null;
-    const mode = t?.mode ? String(t.mode) : null;
-    const bits = [];
-    if (name) bits.push(name);
-    bits.push(`#${id}`);
-    if (mode) bits.push(mode);
-    bits.push(`algo: ${algorithm}`);
-    el.textContent = bits.join(' · ');
+    const id = String(eventId || '').replace(/\D/g, '');
+    el.textContent = id ? `ID turnieju: ${id}` : 'Nie wybrano turnieju';
 }
 
 function findTournamentById(tid) {
@@ -298,18 +289,8 @@ function applyTournamentSelection(tournament, { track = true, clearLocalCut = fa
     updateActiveEventDisplay(tournament.eventId, siteConfig.predictionAlgorithm);
     renderTournamentSwitcher();
 
-    if (clearLocalCut || (!hasLocalCutSizeOverride() && !hasLocalCutRuleOverride())) {
-        if (clearLocalCut) {
-            try {
-                localStorage.removeItem(CUT_SIZE_STORAGE_KEY);
-                localStorage.removeItem(CUT_RULE_STORAGE_KEY);
-            } catch (e) {}
-        }
-        applyAdminCutDefaultsToUi();
-        updateCutPrefsHint();
-    }
-    // Soft EUC visibility + goal buttons depend on MAIN1 / MAIN2 / other.
-    refreshModeDependentTieUi({ applyDefaultGoal: 'always', triggerRecalc: false });
+    if (clearLocalCut) clearLocalCutPrefs();
+    loadCutPrefsIntoUi();
     syncRoundsOverrideUi(latestData);
     // New tournament → reset on-demand bracket and sync MAIN1/T8 (etc.) default.
     bracketDrawnOnDemand = false;
@@ -336,7 +317,6 @@ function renderTournamentSwitcher() {
         const isActive = String(t.id) === activeId || (!activeId && String(t.eventId) === String(siteConfig.activeEventId));
         return `<button type="button" class="tournament-tab${isActive ? ' active' : ''}" role="tab" aria-selected="${isActive ? 'true' : 'false'}" data-tournament-id="${escapeHtml(String(t.id))}">
             ${escapeHtml(String(t.name || ('#' + t.eventId)))}
-            <span class="tab-mode">${escapeHtml(String(t.mode || 'custom'))} · #${escapeHtml(String(t.eventId))}</span>
         </button>`;
     }).join('');
     host.querySelectorAll('[data-tournament-id]').forEach((btn) => {
@@ -353,12 +333,8 @@ function renderTournamentSwitcher() {
     });
 }
 
-function renderPrizeItemHtml(item, api) {
-    const cat = api ? api.categoryLabelPl(item.category) : (item.category || '');
-    return `<div class="prize-item">
-        <div class="prize-item__title">${escapeHtml(item.short || '')}<span class="prize-item__cat">${escapeHtml(cat)}</span></div>
-        <div class="prize-item__note">${escapeHtml(item.detail || '')}${item.note ? ' — ' + escapeHtml(item.note) : ''}</div>
-    </div>`;
+function renderPrizeItemHtml(item) {
+    return `<li><b>${escapeHtml(item.short || '')}</b> <span>${escapeHtml(item.detail || '')}${item.note ? '. ' + escapeHtml(item.note) : ''}</span></li>`;
 }
 
 /** MAIN1: drabinka hard Top 8. MAIN2: brak playoffów (0). */
@@ -412,15 +388,7 @@ function updateBracketDrawHint() {
     const selected = normalizeBracketDrawSize(
         document.getElementById('bracketDrawSize')?.value || def
     );
-    if (mode === 'MAIN1') {
-        hint.innerHTML = `Tryb <strong>MAIN1</strong>: domyślna drabinka = hard <strong>Top 8</strong> (soft Top32 to tylko EUC). Aktualny wybór: Top ${selected}.`;
-        return;
-    }
-    if (mode === 'MAIN2') {
-        hint.innerHTML = `Tryb <strong>MAIN2</strong>: brak oficjalnych playoffów — drabinka jest tylko projekcją z tabeli. Domyślnie Top ${def}; wybór: Top ${selected}.`;
-        return;
-    }
-    hint.innerHTML = `Domyślnie z cutu / admina: <strong>Top ${def}</strong>. Aktualny wybór: Top ${selected}.`;
+    hint.textContent = mode === 'MAIN2' && selected === def ? 'Ten turniej nie ma top cutu, więc pary wynikają tylko z tabeli.' : `Domyślnie top ${def}. Większa drabinka to same pary z tabeli.`;
 }
 
 /** Sync size selector to mode/cut defaults (keeps user choice after a successful draw). */
@@ -481,14 +449,27 @@ function drawTopCutBracketOnDemand() {
     }
 }
 
-/** Refresh tree only if user already drew it (poll / TIE / cut change). */
+/** Drabinka rysuje się sama, gdy trwa top cut albo swiss dobiega końca; inną wielkość można narysować ręcznie. */
 function maybeRefreshDrawnBracket(liveStandings, cutSize) {
-    if (!bracketDrawnOnDemand) {
+    const size = bracketDrawnOnDemand
+        ? getSelectedBracketDrawSize() || normalizeBracketDrawSize(cutSize)
+        : autoBracketSize(latestData);
+    if (!size) {
         hideTopCutBracketTree();
         return;
     }
-    const size = getSelectedBracketDrawSize() || normalizeBracketDrawSize(cutSize);
     renderTopCutBracketPanel(liveStandings, size, { onDemand: true, requestedSize: size });
+}
+
+function autoBracketSize(data) {
+    if (!data || !data.standingsRound) return 0;
+    const info = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || [], null, data);
+    if (info?.isTopCutActive) return info.actualBracketSize || 0;
+    const size = resolveTopCutBracketSize(getConfiguredCutSizeFromUi());
+    if (!size || (readUiCutPrefs().cutRule === 'soft' && getActiveTournamentMode() !== 'MAIN1')) return 0;
+    const swiss = getSwissRoundsForTopCut(data);
+    const from = getActiveTournamentMode() === 'MAIN1' ? 9 : swiss - 2;
+    return data.standingsRound >= Math.max(1, from) ? normalizeBracketDrawSize(size) : 0;
 }
 
 /** Fixed Swiss length from DLC format profile (MAIN1=15, MAIN2=11). */
@@ -519,10 +500,15 @@ function buildPrizeEvalOpts(data = latestData) {
     const activeRound = cachedCutContext.activeRound ?? resolveActiveRound(data || {});
     const totalRounds = cachedCutContext.totalRounds || getEffectiveTotalRounds(data || {});
     const formatSwiss = getFormatSwissRoundsForActiveMode();
+    // W trakcie rundy nic nie jest jeszcze rozdane: liczymy rundy skończone, a wyniki tej rundy dochodzą w prizeOptsFor().
+    const pairings = data ? getActivePairingsList(data) : [];
+    const midRound = activeRound > (Number(data?.standingsRound) || 0) && countCompletedPairings(pairings) < pairings.length;
     return {
         cutSize,
         cutRule,
-        activeRound,
+        midRound,
+        playing: new Set(midRound ? pairings.filter((m) => !isMatchComplete(m)).flatMap((m) => [0, 1].map((slot) => String(matchSlotPlayerId(m, slot)))) : []),
+        activeRound: midRound ? activeRound - 1 : activeRound,
         totalRounds,
         totalSwissRounds: formatSwiss != null ? formatSwiss : totalRounds,
         isCompleted: Boolean(data?.isCompleted) || String(data?.displayStatus || '').toLowerCase() === 'complete',
@@ -543,6 +529,13 @@ function getPrizeChipEvalContext() {
     };
 }
 
+/** Dopisuje do opcji nagród to, co wiemy o jednym graczu: czy skończył mecz i czy cut ma już pewny. */
+function prizeOptsFor(playerId, opts) {
+    if (!opts.midRound) return opts;
+    const fx = liveCut()?.player(playerId);
+    return { ...opts, playerDone: !opts.playing.has(String(playerId)), sureCut: fx?.sure ? { size: opts.cutSize, soft: opts.cutRule === 'soft' } : null };
+}
+
 function renderPrizeStatusChipsHtml(playerId, evalCtx = null) {
     const api = getPrizeLaddersApi();
     if (!api || typeof api.evaluatePlayerTableChips !== 'function') {
@@ -550,7 +543,7 @@ function renderPrizeStatusChipsHtml(playerId, evalCtx = null) {
     }
     const ctx = evalCtx || getPrizeChipEvalContext();
     const mode = ctx.mode || getActiveTournamentMode();
-    const pack = api.evaluatePlayerTableChips(mode, ctx.standings, playerId, ctx.opts);
+    const pack = api.evaluatePlayerTableChips(mode, ctx.standings, playerId, prizeOptsFor(playerId, ctx.opts));
     if (!pack.chips || pack.chips.length === 0) {
         return '<span class="prize-chips prize-chips--empty" title="' + escapeHtml(pack.emptyReason || ('Brak chipów dla ' + mode)) + '">—</span>';
     }
@@ -592,12 +585,12 @@ function fillPrizeGroup(listId, emptyId, items, api) {
         listEl.innerHTML = '';
         if (emptyEl) {
             emptyEl.style.display = 'block';
-            emptyEl.textContent = 'Nic tu.';
+            emptyEl.textContent = 'Nic.';
         }
         return;
     }
     if (emptyEl) emptyEl.style.display = 'none';
-    listEl.innerHTML = items.map((it) => renderPrizeItemHtml(it, api)).join('');
+    listEl.innerHTML = `<ul class="prize-list">${items.map(renderPrizeItemHtml).join('')}</ul>`;
 }
 
 function renderPrizeGoalsPanel(playerId = currentSelectedPlayerId) {
@@ -616,7 +609,7 @@ function renderPrizeGoalsPanel(playerId = currentSelectedPlayerId) {
     const standings = (cachedLiveStandings && cachedLiveStandings.length)
         ? cachedLiveStandings
         : (latestData?.standings?.standings || []);
-    const ev = api.evaluatePlayerPrizes(mode, standings, playerId, buildPrizeEvalOpts(latestData));
+    const ev = api.evaluatePlayerPrizes(mode, standings, playerId, prizeOptsFor(playerId, buildPrizeEvalOpts(latestData)));
 
     if (ev.emptyReason) {
         if (metaEl) metaEl.textContent = ev.emptyReason;
@@ -626,12 +619,7 @@ function renderPrizeGoalsPanel(playerId = currentSelectedPlayerId) {
         return;
     }
 
-    if (metaEl) {
-        const softBit = ev.softThresh != null ? ` · soft próg EUC: ${ev.softThresh} pkt` : '';
-        const phaseBit = ev.phase ? ` · faza: ${ev.phase}` : '';
-        const swissBit = ev.totalSwissRounds ? ` · Swiss ${ev.totalSwissRounds}` : '';
-        metaEl.textContent = `${ev.playerName} · #${ev.rank} · ${ev.points} pkt · ${ev.wins}W · rundy Swiss do końca: ${ev.roundsLeft}${swissBit}${phaseBit}${softBit}`;
-    }
+    if (metaEl) metaEl.textContent = '';
     fillPrizeGroup('prizeInPlayList', 'prizeInPlayEmpty', ev.groups.in_play, api);
     fillPrizeGroup('prizeLockedList', 'prizeLockedEmpty', ev.groups.locked, api);
     fillPrizeGroup('prizeMissedList', 'prizeMissedEmpty', ev.groups.missed, api);
@@ -650,60 +638,15 @@ function getActiveTournamentSource() {
     return String(activeTournament?.source || 'playhub').toLowerCase() === 'melee' ? 'melee' : 'playhub';
 }
 
-/** Mirror soft-EUC hint into the front-and-center host (MAIN1 only). */
+/** Panel „ile stołów musi grać” i „Polacy vs świat”: tylko DLC z zaproszeniami dla top 32 + remisy. */
 function syncFrontSoftEucHost() {
     if (typeof document === 'undefined') return;
     const front = document.getElementById('frontSoftEucHost');
-    const src = document.getElementById('softEucPlayHint');
-    const show = shouldShowSoftEucPanel();
-
-    // /tests used to omit #frontSoftEucHost — fall back to making the source hint visible.
-    const paint = (el, html) => {
-        if (!el) return;
-        el.innerHTML = html;
-        if (el.style) el.style.display = 'block';
-        if (typeof el.removeAttribute === 'function') el.removeAttribute('hidden');
-        else if ('hidden' in el) el.hidden = false;
-    };
-    const hide = (el) => {
-        if (!el) return;
-        if (el.style) el.style.display = 'none';
-        el.innerHTML = '';
-        if (typeof el.setAttribute === 'function') el.setAttribute('hidden', '');
-        else if ('hidden' in el) el.hidden = true;
-    };
-
-    const hideSrcMirror = (el) => {
-        if (!el) return;
-        if (el.style) el.style.display = 'none';
-        if (typeof el.setAttribute === 'function') el.setAttribute('hidden', '');
-        else if ('hidden' in el) el.hidden = true;
-    };
-
-    if (!show) {
-        hide(front);
-        // Keep source hint hidden when Soft EUC is off (MAIN2/CCQ/custom).
-        hideSrcMirror(src);
-        return;
-    }
-
-    let html = src ? src.innerHTML : '';
-    if (!html) {
-        if (typeof formatSoftCutIdInflationHtml === 'function') {
-            html = formatSoftCutIdInflationHtml(null, { alwaysShow: true });
-        } else {
-            html = '<div class="soft-euc-play-hint soft-euc-play-hint--idle"><div class="soft-euc-play-hint__title">Soft EUC — czekam na dane LIVE</div></div>';
-        }
-    }
-
-    if (front) {
-        paint(front, html);
-        // Source stays a hidden mirror when the front host exists.
-        hideSrcMirror(src);
-        return;
-    }
-    // No front host (legacy /tests markup): show the source hint inline.
-    paint(src, html);
+    if (!front) return;
+    const html = !shouldShowSoftEucPanel() ? ''
+        : (liveCut()?.mustPlayHtml() ?? '<p class="hint">Ile stołów musi grać: policzę w ostatniej rundzie swiss.</p>');
+    front.innerHTML = html;
+    front.style.display = html ? 'block' : 'none';
 }
 
 function scheduleTrackingPoll(eventId) {
@@ -715,15 +658,35 @@ function scheduleTrackingPoll(eventId) {
 
 function applySessionEventOverride() {
     const overrideEl = document.getElementById('eventIdOverride');
-    const eventInput = document.getElementById('eventId');
     const raw = String(overrideEl?.value || '').replace(/\D/g, '');
     if (!raw) {
         setStatusLoadIdle('Podaj tymczasowe ID turnieju.');
         return;
     }
-    if (eventInput) eventInput.value = raw;
-    updateActiveEventDisplay(raw, siteConfig.predictionAlgorithm);
+    useSessionEvent(raw);
     startTracking();
+}
+
+/** Turniej spoza listy z /admin (tymczasowe ID albo ?eventId=): własny slot, żeby nie brał rund i cutu z innego turnieju. */
+function useSessionEvent(eventId) {
+    const eventInput = document.getElementById('eventId');
+    if (eventInput) eventInput.value = String(eventId);
+    activeTournament = findTournamentByEventId(eventId)
+        || { id: 'session', session: true, eventId: Number(eventId), name: '', mode: 'custom', cutSize: 8, cutRule: 'hard', swissRounds: null, source: 'playhub' };
+    siteConfig.defaultSwissRounds = activeTournament.swissRounds == null ? null : Number(activeTournament.swissRounds);
+    siteConfig.defaultCutSize = Number(activeTournament.cutSize) || 8;
+    siteConfig.defaultCutRule = activeTournament.cutRule === 'soft' ? 'soft' : 'hard';
+    updateActiveEventDisplay(eventId, siteConfig.predictionAlgorithm);
+    renderTournamentSwitcher();
+}
+
+/** Po pierwszych danych wiemy, czy turniej z tymczasowego ID to DLC, i z jakim top cutem. */
+function syncSessionTournament(data) {
+    if (!activeTournament?.session || normalizeEventIdDigits(data?.eventId) !== String(activeTournament.eventId)) return;
+    activeTournament.name = String(data.eventName || '');
+    const dlc = getForecastApi()?.isDlc(activeTournament.name);
+    activeTournament.mode = !dlc ? 'custom' : data.topCutSize === null ? 'MAIN2' : 'MAIN1';
+    updateActiveEventDisplay(activeTournament.eventId, siteConfig.predictionAlgorithm);
 }
 
 function applyPublicSiteConfigPayload(data) {
@@ -785,7 +748,11 @@ function applyPublicSiteConfigPayload(data) {
     const storedTid = readStoredTournamentId();
     const stored = storedTid ? findTournamentById(storedTid) : null;
     if (stored) chosen = stored;
-    if (chosen) {
+    // Turniej z tymczasowego ID zostaje, dopóki ktoś nie wybierze innego.
+    if (activeTournament?.session) {
+        const known = findTournamentByEventId(activeTournament.eventId);
+        if (known) useSessionEvent(known.eventId);
+    } else if (chosen) {
         activeTournament = chosen;
         siteConfig.activeTournamentId = chosen.id;
         siteConfig.activeEventId = Number(chosen.eventId);
@@ -821,40 +788,88 @@ function getAdminSwissRoundsDefault() {
 }
 
 function hasLocalCutSizeOverride() {
-    try { return localStorage.getItem(CUT_SIZE_STORAGE_KEY) != null; } catch (e) { return false; }
+    return readLocalCut() != null;
 }
 
 function hasLocalCutRuleOverride() {
-    try { return localStorage.getItem(CUT_RULE_STORAGE_KEY) != null; } catch (e) { return false; }
+    return readLocalCut() != null;
 }
 
-function applyAdminCutDefaultsToUi() {
+function cutStorageKey() {
+    const id = normalizeEventIdDigits(document.getElementById('eventId')?.value || activeTournament?.eventId);
+    return id ? CUT_STORAGE_PREFIX + id : null;
+}
+
+/** Cut wybrany ręcznie w tej przeglądarce, osobno dla każdego turnieju: „32s” = top 32 + remisy, „8h” = top 8. */
+function readLocalCut() {
+    try {
+        const m = /^(\d+)([sh])$/.exec(localStorage.getItem(cutStorageKey()) || '');
+        const size = m ? Number(m[1]) : 0;
+        return size >= 2 && size <= 256 ? { cutSize: size, cutRule: m[2] === 's' ? 'soft' : 'hard' } : null;
+    } catch (e) { return null; }
+}
+
+function clearLocalCutPrefs() {
+    try { localStorage.removeItem(cutStorageKey()); } catch (e) {}
+}
+
+function getForecastApi() {
+    if (typeof LorcanaForecast !== 'undefined') return LorcanaForecast;
+    if (typeof require === 'function') return require('./forecast.js');
+    return null;
+}
+
+/** Ekran cutu na żywo (live-cut.js). W testach bez przeglądarki go nie ma. */
+function liveCut() {
+    return typeof LiveCut !== 'undefined' ? LiveCut : null;
+}
+
+function getCachedLiveStandings() {
+    return cachedLiveStandings;
+}
+
+/**
+ * Cut bez ręcznego wyboru. DLC z top cutem: top 32 i wszyscy z tą samą liczbą punktów (zaproszenia).
+ * DLC bez pucharu: top 8. Set Champ: według liczby graczy (9–16: top 4, od 17: top 8).
+ * Reszta: ustawienie z /admin, a bez niego cut z Play Hub.
+ */
+function autoCutFor(data = latestData) {
+    const admin = { cutSize: Number(siteConfig.defaultCutSize) || 8, cutRule: siteConfig.defaultCutRule === 'soft' ? 'soft' : 'hard' };
+    const invites = { cutSize: SOFT_EUC_CONTINENTALS_CUT, cutRule: 'soft' };
+    const mode = normalizeTieGoalMode(getActiveTournamentMode());
+    if (mode === 'MAIN1') return invites;
+    if (mode === 'MAIN2') return { cutSize: 8, cutRule: 'hard' };
+    const eventId = normalizeEventIdDigits(document.getElementById('eventId')?.value);
+    const own = data && normalizeEventIdDigits(data.eventId) === eventId ? data : null;
+    const api = getForecastApi();
+    const name = own?.eventName || activeTournament?.name || '';
+    if (api && getActiveTournamentSource() !== 'melee' && /set\s*champ/i.test(name) && own) {
+        return { cutSize: api.officialCut(resolvePlayerCount(own, own.standings?.standings?.length || 0)) || 4, cutRule: 'hard' };
+    }
+    if (activeTournament && !activeTournament.session) return admin;
+    const official = own && api ? api.officialCut(resolvePlayerCount(own, own.standings?.standings?.length || 0)) : 0;
+    return { cutSize: Number(own?.topCutSize) || official || 8, cutRule: 'hard' };
+}
+
+function applyAdminCutDefaultsToUi(data = latestData) {
+    const { cutSize, cutRule } = autoCutFor(data);
     const cutSizeEl = document.getElementById('cutSize');
     const cutRuleEl = document.getElementById('cutRule');
-    const size = Number(siteConfig.defaultCutSize);
-    const rule = siteConfig.defaultCutRule === 'soft' ? 'soft' : 'hard';
-    if (cutSizeEl && Number.isFinite(size) && size >= 2 && size <= 256) {
-        cutSizeEl.value = String(size);
-    }
-    if (cutRuleEl) cutRuleEl.value = rule;
+    if (cutSizeEl) cutSizeEl.value = String(cutSize);
+    if (cutRuleEl) cutRuleEl.value = cutRule;
 }
 
 function updateCutPrefsHint() {
     const hint = document.getElementById('cutPrefsHint');
     if (!hint) return;
-    const localSize = hasLocalCutSizeOverride();
-    const localRule = hasLocalCutRuleOverride();
-    if (localSize || localRule) {
-        hint.textContent = 'Lokalny override (ta przeglądarka) — nie zmienia ustawień admina ani innych gości. „Domyślne admina” czyści lokalny zapis.';
-        hint.style.color = '#f39c12';
-    } else {
-        hint.textContent = `Domyślne z /admin: Top ${siteConfig.defaultCutSize || 4} · ${siteConfig.defaultCutRule === 'soft' ? 'miękki' : 'twardy'}. Zmiana tutaj zapisuje się tylko lokalnie.`;
-        hint.style.color = '#64748b';
-    }
+    const label = (c) => `top ${c.cutSize}${c.cutRule === 'soft' ? ' + remisy' : ''}`;
+    const local = readLocalCut();
+    hint.textContent = local
+        ? `Twój wybór dla tego turnieju: ${label(local)}. Domyślnie: ${label(autoCutFor())}.`
+        : `Domyślnie dla tego turnieju: ${label(autoCutFor())}.`;
 }
 
-const CUT_SIZE_STORAGE_KEY = 'lorcana_cut_size';
-const CUT_RULE_STORAGE_KEY = 'lorcana_cut_rule';
+const CUT_STORAGE_PREFIX = 'lorcana_cut_event_';
 const ROUNDS_OVERRIDE_KEY_PREFIX = 'lorcana_rounds_override_';
 
 /** Soft EUC Continentals cut size (MAIN1 invite) — independent of Can I Tie goal. */
@@ -864,35 +879,35 @@ const SOFT_EUC_CONTINENTALS_CUT = 32;
 const TIE_GOAL_PRESETS = Object.freeze({
     top2: Object.freeze({
         key: 'top2', cutSize: 2, cutRule: 'hard', label: 'Top 2',
-        sub: 'twardy cut', hint: 'Twardy cut: awans tylko przy miejscu ≤ 2.'
+        sub: '', hint: 'Równe 2 miejsc, przy równych punktach decyduje OMW%.'
     }),
     top4: Object.freeze({
         key: 'top4', cutSize: 4, cutRule: 'hard', label: 'Top 4',
-        sub: 'twardy cut', hint: 'Twardy cut: awans tylko przy miejscu ≤ 4.'
+        sub: '', hint: 'Równe 4 miejsc, przy równych punktach decyduje OMW%.'
     }),
     top8: Object.freeze({
         key: 'top8', cutSize: 8, cutRule: 'hard', label: 'Top 8',
-        sub: 'twardy cut', hint: 'Twardy cut: awans tylko przy miejscu ≤ 8.'
+        sub: '', hint: 'Równe 8 miejsc, przy równych punktach decyduje OMW%.'
     }),
     top16: Object.freeze({
         key: 'top16', cutSize: 16, cutRule: 'hard', label: 'Top 16',
-        sub: 'twardy cut', hint: 'Twardy cut: awans tylko przy miejscu ≤ 16.'
+        sub: '', hint: 'Równe 16 miejsc, przy równych punktach decyduje OMW%.'
     }),
     top32: Object.freeze({
         key: 'top32', cutSize: 32, cutRule: 'hard', label: 'Top 32',
-        sub: 'twardy cut', hint: 'Twardy cut: awans tylko przy miejscu ≤ 32.'
+        sub: '', hint: 'Równe 32 miejsc, przy równych punktach decyduje OMW%.'
     }),
     continentals: Object.freeze({
         key: 'continentals', cutSize: 32, cutRule: 'soft',
-        label: 'Continentals',
-        sub: 'soft Top 32 + remisy',
-        hint: 'Miękki cut: awans przy punktach ≥ progu gracza #32 (równe punkty też przechodzą).'
+        label: 'Top 32 + remisy',
+        sub: 'wszyscy z tyloma punktami, co 32. miejsce',
+        hint: 'Wchodzą wszyscy z tyloma punktami, co 32. miejsce.'
     }),
     gaston: Object.freeze({
         key: 'gaston', cutSize: 64, cutRule: 'soft',
-        label: 'Gaston',
-        sub: 'soft Top 64 + remisy',
-        hint: 'Miękki cut: awans przy punktach ≥ progu gracza #64 (równe punkty też przechodzą).'
+        label: 'Top 64 + remisy',
+        sub: 'wszyscy z tyloma punktami, co 64. miejsce',
+        hint: 'Wchodzą wszyscy z tyloma punktami, co 64. miejsce.'
     })
 });
 
@@ -925,27 +940,25 @@ function getTieGoalCatalogForMode(mode = getActiveTournamentMode()) {
         if (!base) return null;
         if (m === 'MAIN1') {
             if (key === 'top8') {
-                return Object.assign({}, base, { label: 'Top 8', sub: 'twardy cut', hint: 'Hard Top 8 — drabinka / numerowana Hades.' });
+                return Object.assign({}, base, { sub: 'top cut', hint: 'Równe 8 miejsc: drabinka i numerowana Hades. Przy równych punktach decyduje OMW%.' });
             }
             if (key === 'top16') {
                 return Object.assign({}, base, {
-                    label: 'Top 16 (mata)',
-                    sub: 'twardy cut',
-                    hint: 'Hard Top 16 — mata Madam Mim (po TB).'
+                    label: 'Top 16',
+                    sub: 'mata',
+                    hint: 'Równe 16 miejsc: mata Madam Mim. Przy równych punktach decyduje OMW%.'
                 });
             }
             if (key === 'continentals') {
                 return Object.assign({}, base, {
-                    label: 'Continentals',
-                    sub: 'soft Top 32 + remisy',
-                    hint: 'Soft Top 32+ties — zaproszenie EUC/NAC (równe punkty też wchodzą).'
+                    sub: 'zaproszenie',
+                    hint: 'Zaproszenie na Continentals: wszyscy z tyloma punktami, co 32. miejsce.'
                 });
             }
             if (key === 'gaston') {
                 return Object.assign({}, base, {
-                    label: 'Gaston',
-                    sub: 'soft Top 64 + remisy',
-                    hint: 'Soft Top 64+ties — próg Gaston (równe punkty też wchodzą).'
+                    sub: 'promka Gaston',
+                    hint: 'Wszyscy z tyloma punktami, co 64. miejsce.'
                 });
             }
         }
@@ -953,31 +966,31 @@ function getTieGoalCatalogForMode(mode = getActiveTournamentMode()) {
             if (key === 'top8') {
                 return Object.assign({}, base, {
                     label: 'Top 8',
-                    sub: 'twardy · EUC invite',
-                    hint: 'Hard Top 8 po TB — zaproszenie EUC (bez soft Top32 na ME2).'
+                    sub: 'zaproszenie',
+                    hint: 'Zaproszenie dostaje równe 8 miejsc. Przy równych punktach decyduje OMW%.'
                 });
             }
             if (key === 'top32') {
                 return Object.assign({}, base, {
                     label: 'Top 32',
-                    sub: 'twardy · Madam Mim',
-                    hint: 'Hard Top 32 — promo Madam Mim (bez soft EUC).'
+                    sub: 'promka Madam Mim',
+                    hint: 'Równe 32 miejsca: promka Madam Mim.'
                 });
             }
         }
         if (m === 'WORLDS') {
             if (key === 'top8') {
                 return Object.assign({}, base, {
-                    label: 'Top 8 Worlds',
-                    sub: 'twardy · po 11 Swiss',
-                    hint: 'Hard Top 8 po 3 Sealed + 4 Core + 4 Infinity → drabinka Core Bo5.'
+                    label: 'Top 8',
+                    sub: 'po 11 rundach',
+                    hint: 'Top 8 po 3 rundach Sealed, 4 Core i 4 Infinity gra drabinkę Core Bo5.'
                 });
             }
             if (key === 'top2') {
                 return Object.assign({}, base, {
                     label: 'Finał',
-                    sub: 'twardy Top 2',
-                    hint: 'Niedzielny finał: Sealed / Core / (ew.) Infinity.'
+                    sub: 'top 2',
+                    hint: 'Niedzielny finał: Sealed, Core i ewentualnie Infinity.'
                 });
             }
         }
@@ -987,7 +1000,7 @@ function getTieGoalCatalogForMode(mode = getActiveTournamentMode()) {
 
 function getDefaultTieGoalKeyForMode(mode = getActiveTournamentMode()) {
     const keys = getTieGoalKeysForMode(mode);
-    // Prefer Top 8 when present (MAIN1/MAIN2/CCQ); else first catalog entry.
+    if (keys.includes('continentals')) return 'continentals';
     if (keys.includes('top8')) return 'top8';
     return keys[0] || 'top8';
 }
@@ -1032,46 +1045,16 @@ function rebuildTieGoalPicker(mode = getActiveTournamentMode()) {
     picker.innerHTML = catalog.map((g) => (
         `<button type="button" class="tie-goal-btn" id="tieGoalBtn_${g.key}" role="radio" aria-checked="false" data-tie-goal="${g.key}" onclick="onTieGoalSelected('${g.key}')">`
         + `${escapeHtml(g.label)}`
-        + `<span class="goal-sub">${escapeHtml(g.sub || '')}</span>`
+        + (g.sub ? `<span class="goal-sub">${escapeHtml(g.sub)}</span>` : '')
         + `</button>`
     )).join('');
 }
 
-/**
- * Rebuild Soft EUC visibility + goal buttons for active mode.
- * applyDefaultGoal:
- *   - true → default only when current cut not in mode catalog
- *   - 'always' (tournament tab switch):
- *       MAIN1/MAIN2 → force Top 8
- *       other → keep tournament cut when it maps to a catalog goal, else Top 8
- */
-function refreshModeDependentTieUi({ applyDefaultGoal = true, triggerRecalc = false } = {}) {
-    const mode = getActiveTournamentMode();
-    const normalized = normalizeTieGoalMode(mode);
-    rebuildTieGoalPicker(mode);
+/** Przyciski cutu i panel „ile stołów musi grać” zależą od rodzaju turnieju. */
+function refreshModeDependentTieUi() {
+    rebuildTieGoalPicker(getActiveTournamentMode());
     syncFrontSoftEucHost();
-    const prefs = readUiCutPrefs();
-    const modeKeys = getTieGoalKeysForMode(mode);
-    const activeKey = resolveTieGoalKey(prefs.cutSize, prefs.cutRule, mode);
-    const inCatalog = activeKey && modeKeys.includes(activeKey);
-
-    let needDefault = false;
-    if (applyDefaultGoal === 'always') {
-        if (normalized === 'MAIN1' || normalized === 'MAIN2') {
-            needDefault = activeKey !== 'top8';
-        } else {
-            needDefault = !inCatalog;
-        }
-    } else if (applyDefaultGoal) {
-        needDefault = !inCatalog;
-    }
-
-    if (needDefault) {
-        const def = getDefaultTieGoalKeyForMode(mode);
-        applyTieGoalToCutUi(def, { triggerRecalc });
-        return;
-    }
-    syncTieGoalPickerUi(prefs.cutSize, prefs.cutRule);
+    syncTieGoalPickerUi();
 }
 
 function syncTieGoalPickerUi(cutSize, cutRule) {
@@ -1106,8 +1089,7 @@ function syncTieGoalPickerUi(cutSize, cutRule) {
         if (active) {
             hint.textContent = active.hint;
         } else {
-            const labels = catalog.map((g) => g.label).join(' / ');
-            hint.textContent = `Własny cut z zaawansowanych: Top ${prefs.cutSize} · ${prefs.cutRule === 'soft' ? 'miękki (równe punkty)' : 'twardy'}. Presety (${normalizeTieGoalMode(mode)}): ${labels}.`;
+            hint.textContent = `Własny cut: top ${prefs.cutSize}${prefs.cutRule === 'soft' ? ' + remisy' : ''}.`;
         }
     }
 }
@@ -1121,10 +1103,7 @@ function applyTieGoalToCutUi(goalKey, { triggerRecalc = true } = {}) {
     if (cutRuleEl) cutRuleEl.value = preset.cutRule;
     syncTieGoalPickerUi(preset.cutSize, preset.cutRule);
     if (triggerRecalc) onCutPrefsChanged();
-    else {
-        saveCutPrefsFromUi();
-        syncBracketDrawSizeDefault({ force: !bracketDrawnOnDemand });
-    }
+    else syncBracketDrawSizeDefault({ force: !bracketDrawnOnDemand });
     return true;
 }
 
@@ -1255,7 +1234,7 @@ function pickMain1BatchTieGoalForPlayer(player, playerId) {
         const standings = (cachedLiveStandings && cachedLiveStandings.length)
             ? cachedLiveStandings
             : (latestData?.standings?.standings || []);
-        const ev = api.evaluatePlayerPrizes('MAIN1', standings, playerId, buildPrizeEvalOpts(latestData));
+        const ev = api.evaluatePlayerPrizes('MAIN1', standings, playerId, prizeOptsFor(playerId, buildPrizeEvalOpts(latestData)));
         const inPlay = (ev?.groups?.in_play || []).map((r) => r.id);
         const mapped = new Set();
         for (const rid of inPlay) {
@@ -1360,15 +1339,13 @@ async function computeStrategyForPlayerAsync(player, mode = getActiveTournamentM
     if (playerId == null) return null;
 
     const { goalKey } = resolveBatchTieGoalForPlayer(player, mode);
-    if (normalizeTieGoalMode(mode) === 'MAIN1') {
-        applyTieGoalToCutUi(goalKey, { triggerRecalc: false });
-    }
+    // Cel liczymy osobno dla każdego gracza; cut wybrany na stronie zostaje bez zmian.
+    const goal = normalizeTieGoalMode(mode) === 'MAIN1' ? getTieGoalPreset(goalKey) : null;
 
     const rawStandings = latestData.standings.standings;
     const activeRound = resolveActiveRound(latestData);
     const totalRounds = getEffectiveTotalRounds(latestData);
-    const cutSize = parseInt(document.getElementById('cutSize')?.value || '4', 10);
-    const cutRule = document.getElementById('cutRule')?.value || 'hard';
+    const { cutSize, cutRule } = goal || readUiCutPrefs();
     const isCompleted = Boolean(latestData.isCompleted || latestData.displayStatus === 'complete');
     const isLiveRoundInProgress = Boolean(activeRound > (latestData.standingsRound || 0) && activeRound <= totalRounds && !isCompleted);
 
@@ -1491,9 +1468,6 @@ async function runNextTop32Strategy() {
         // Mark last player selected for highlight / prize chips — do NOT jump to Can I Tie.
         if (lastResult?.playerId != null) {
             currentSelectedPlayerId = lastResult.playerId;
-            if (normalizeTieGoalMode(mode) === 'MAIN1' && lastResult.goalKey) {
-                applyTieGoalToCutUi(lastResult.goalKey, { triggerRecalc: false });
-            }
             try { renderPrizeGoalsPanel(lastResult.playerId); } catch (e) {}
             try { renderLiveStandingsTable(); } catch (e) {}
         }
@@ -1650,25 +1624,12 @@ function syncRoundsOverrideUi(data) {
         input.dataset.eventId = String(data.eventId || '');
         // Puste pole = brak lokalnego override (admin albo PlayHub); wypełnione = lokalny
         input.value = override != null ? String(override) : '';
-        if (adminRounds != null) {
-            input.placeholder = `Admin: ${adminRounds} (PlayHub: ${apiRounds})`;
-        } else {
-            input.placeholder = `Auto: ${apiRounds}`;
-        }
+        input.placeholder = `${adminRounds ?? apiRounds}`;
     }
     if (hint) {
-        if (override != null) {
-            hint.textContent = `Lokalnie: ${effective} rund (PlayHub: ${apiRounds}` +
-                (adminRounds != null ? `, admin: ${adminRounds}` : '') +
-                '). „Wyczyść lokalne” wraca do admina/PlayHub — nie zmienia serwera.';
-            hint.style.color = '#f39c12';
-        } else if (adminRounds != null) {
-            hint.textContent = `Domyślne z /admin: ${effective} rund (PlayHub podaje ${apiRounds}). Wpisz liczbę = tylko lokalny override.`;
-            hint.style.color = '#64748b';
-        } else {
-            hint.textContent = `Auto z PlayHub: ${apiRounds} rund. Wpisz inną liczbę = lokalny override (nie wpływa na innych).`;
-            hint.style.color = '#64748b';
-        }
+        hint.textContent = override != null
+            ? `Liczę ${effective} rund, tylko w tej przeglądarce. Play Hub podaje ${apiRounds}.`
+            : `Teraz: ${effective}.`;
     }
 }
 
@@ -1712,58 +1673,40 @@ function clearRoundsOverride() {
             hint.textContent = adminRounds != null
                 ? `Domyślne z /admin: ${adminRounds} rund (bez lokalnego override).`
                 : 'Domyślnie: wartość z PlayHub / admina. Możesz nadpisać lokalnie.';
-            hint.style.color = '#64748b';
         }
     }
 }
 
-function loadCutPrefsIntoUi() {
+function loadCutPrefsIntoUi(data = latestData) {
     const cutSizeEl = document.getElementById('cutSize');
     const cutRuleEl = document.getElementById('cutRule');
     if (!cutSizeEl && !cutRuleEl) return;
-    // Baseline = admin defaults; localStorage overlays only when user previously changed.
-    applyAdminCutDefaultsToUi();
-    try {
-        const savedSize = localStorage.getItem(CUT_SIZE_STORAGE_KEY);
-        const savedRule = localStorage.getItem(CUT_RULE_STORAGE_KEY);
-        if (cutSizeEl && savedSize && /^\d+$/.test(savedSize)) {
-            const n = parseInt(savedSize, 10);
-            if (n >= 2 && n <= 256) cutSizeEl.value = String(n);
-        }
-        if (cutRuleEl && (savedRule === 'hard' || savedRule === 'soft')) {
-            cutRuleEl.value = savedRule;
-        }
-    } catch (e) {}
+    const local = readLocalCut();
+    if (local) {
+        if (cutSizeEl) cutSizeEl.value = String(local.cutSize);
+        if (cutRuleEl) cutRuleEl.value = local.cutRule;
+    } else {
+        applyAdminCutDefaultsToUi(data);
+    }
     updateCutPrefsHint();
-    refreshModeDependentTieUi({ applyDefaultGoal: false, triggerRecalc: false });
+    refreshModeDependentTieUi();
     syncBracketDrawSizeDefault({ force: !bracketDrawnOnDemand });
 }
 
 function saveCutPrefsFromUi() {
-    const cutSizeEl = document.getElementById('cutSize');
-    const cutRuleEl = document.getElementById('cutRule');
+    const { cutSize, cutRule } = readUiCutPrefs();
     try {
-        if (cutSizeEl) {
-            const n = parseInt(cutSizeEl.value || '4', 10);
-            if (Number.isFinite(n) && n >= 2 && n <= 256) {
-                localStorage.setItem(CUT_SIZE_STORAGE_KEY, String(n));
-            }
-        }
-        if (cutRuleEl && (cutRuleEl.value === 'hard' || cutRuleEl.value === 'soft')) {
-            localStorage.setItem(CUT_RULE_STORAGE_KEY, cutRuleEl.value);
-        }
+        const key = cutStorageKey();
+        if (key && cutSize >= 2 && cutSize <= 256) localStorage.setItem(key, `${cutSize}${cutRule === 'soft' ? 's' : 'h'}`);
     } catch (e) {}
     updateCutPrefsHint();
 }
 
 function resetCutPrefsToAdminDefaults() {
-    try {
-        localStorage.removeItem(CUT_SIZE_STORAGE_KEY);
-        localStorage.removeItem(CUT_RULE_STORAGE_KEY);
-    } catch (e) {}
+    clearLocalCutPrefs();
     applyAdminCutDefaultsToUi();
     updateCutPrefsHint();
-    refreshModeDependentTieUi({ applyDefaultGoal: true, triggerRecalc: false });
+    refreshModeDependentTieUi();
     syncBracketDrawSizeDefault({ force: true });
     lastProcessFingerprint = null;
     if (!latestData) return;
@@ -1843,7 +1786,11 @@ function buildOpponentLookup(pairingsList, standingsMap) {
 // -------------------------------------------------------------
 const POLISH_TEAM_TAGS = ['GPL', 'M7', 'OSA', 'LV', 'Q2W', 'L4', 'EX', 'IDK'];
 const POLISH_RAT_CREW_LABEL = 'rat crew';
-const POLISH_FLAG_REGEX = /[\u{1F1F5}\u{1F1F1}]|🇵🇱/u;
+const FLAG_PAIR_REGEX = /[\u{1F1E6}-\u{1F1FF}]{2}/gu;
+/** Flagi czytamy parami liter: pojedyncza litera P albo L jest też w fladze NL, PT i LT. */
+const flagsIn = (text) => String(text || '').match(FLAG_PAIR_REGEX) || [];
+const hasPolishFlag = (text) => flagsIn(text).includes('🇵🇱');
+const hasForeignFlag = (text) => flagsIn(text).length > 0 && !hasPolishFlag(text);
 const POLISH_MOUNTAIN_REGEX = /[\u{1F3D4}\u{26F0}\u{1F5FB}]|[🏔⛰🗻]/u;
 const POLISH_RAT_REGEX = /[\u{1F400}\u{1F401}]|[🐀🐁]/u;
 
@@ -2101,7 +2048,7 @@ function computePolishAvgPointsStats(standings, options = {}) {
             name: getPolishStatsPlayerLabel(player)
         };
 
-        const hasFlag = texts.some((t) => POLISH_FLAG_REGEX.test(t));
+        const hasFlag = texts.some((t) => hasPolishFlag(t));
         const isPolish = texts.some((t) => checkTextForPolishIndicators(t));
 
         if (hasFlag) {
@@ -2277,7 +2224,7 @@ function toggleOfficialTableSection(forceCollapse = null) {
     isOfficialTableCollapsed = forceCollapse !== null ? forceCollapse : !isOfficialTableCollapsed;
     wrapper.style.display = isOfficialTableCollapsed ? 'none' : 'block';
     if (btn) {
-        btn.innerText = isOfficialTableCollapsed ? 'Pokaż ▼' : 'Ukryj ▲';
+        btn.innerText = isOfficialTableCollapsed ? 'Pokaż' : 'Ukryj';
     }
 }
 
@@ -2544,7 +2491,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
 function checkTextForPolishIndicators(text) {
     if (!text || typeof text !== 'string') return false;
-    if (POLISH_FLAG_REGEX.test(text)) return true;
+    if (hasPolishFlag(text)) return true;
+    if (hasForeignFlag(text)) return false;
     if (POLISH_MOUNTAIN_REGEX.test(text)) return true;
     if (POLISH_RAT_REGEX.test(text)) return true;
 
@@ -2577,10 +2525,9 @@ function isPolishPlayer(playerOrName, standingsMap = null) {
         standingObj?.name
     ].filter(Boolean);
 
-    for (const text of texts) {
-        if (checkTextForPolishIndicators(text)) return true;
-    }
-    return false;
+    if (texts.some(hasPolishFlag)) return true;
+    if (texts.some(hasForeignFlag)) return false;
+    return texts.some(checkTextForPolishIndicators);
 }
 
 function toggleOnlyPoles() {
@@ -2639,33 +2586,18 @@ function updatePolesFilterUI() {
 function renderPagination(containerId, totalItems, currentPage, onPageChangeName) {
     const el = document.getElementById(containerId);
     if (!el) return;
-
     if (totalItems <= PAGE_SIZE) {
         el.style.display = 'none';
         el.innerHTML = '';
         return;
     }
-
     const totalPages = Math.ceil(totalItems / PAGE_SIZE);
-    const safePage = Math.max(1, Math.min(currentPage, totalPages));
-
-    let pagesHtml = '';
-    for (let p = 1; p <= totalPages; p++) {
-        if (totalPages <= 7 || p === 1 || p === totalPages || (p >= safePage - 1 && p <= safePage + 1)) {
-            const isActive = (p === safePage);
-            pagesHtml += `<button class="pagination-btn ${isActive ? 'active' : ''}" style="${isActive ? 'background:#3498db; border-color:#3498db; font-weight:bold; color:#fff;' : ''}" onclick="${onPageChangeName}(${p})">${p}</button>`;
-        } else if (p === safePage - 2 || p === safePage + 2) {
-            pagesHtml += `<span style="padding: 0 4px; color: #666; font-size: 13px;">...</span>`;
-        }
-    }
-
+    const page = Math.max(1, Math.min(currentPage, totalPages));
     el.style.display = 'flex';
     el.innerHTML = `
-        <button class="pagination-btn" onclick="${onPageChangeName}(${safePage - 1})" ${safePage <= 1 ? 'disabled' : ''}>« Poprzednia</button>
-        ${pagesHtml}
-        <button class="pagination-btn" onclick="${onPageChangeName}(${safePage + 1})" ${safePage >= totalPages ? 'disabled' : ''}>Następna »</button>
-        <span class="pagination-info" style="margin-left: 8px;">(${totalItems} pozycji)</span>
-    `;
+        <button type="button" class="pagination-btn" onclick="${onPageChangeName}(${page - 1})" ${page <= 1 ? 'disabled' : ''}>Poprzednia</button>
+        <span class="pagination-info">Strona ${page} z ${totalPages}</span>
+        <button type="button" class="pagination-btn" onclick="${onPageChangeName}(${page + 1})" ${page >= totalPages ? 'disabled' : ''}>Następna</button>`;
 }
 
 function changePairingsPage(newPage) {
@@ -2742,8 +2674,9 @@ function filterLiveStandingsList(liveStandings, opts = {}) {
         list = list.filter(p => {
             const cached = simCache?.get?.(String(p.player.id));
             const sim = cached?.sim;
-            const category = getCutStatusCategory(p, sim, cutSize);
-            if (statusFilter === 'cut') return category === 'cut' || category === 'bubble';
+            const fx = liveCut()?.player(p.player.id);
+            const category = fx ? { ok: 'cut', mid: 'bubble', bad: 'dead' }[fx.cls] : getCutStatusCategory(p, sim, cutSize);
+            if (statusFilter === 'cut') return liveCut()?.lastIn() != null ? p.liveRank <= liveCut().lastIn() : category === 'cut' || category === 'bubble';
             if (statusFilter === 'bubble') return category === 'bubble';
             return true;
         });
@@ -3122,15 +3055,15 @@ function clearStandingsCachesAndDom(nextEventId, opts = {}) {
         : 'Brak tabeli dla tego turnieju.';
     const liveBody = document.getElementById('liveStandingsBody');
     if (liveBody) {
-        liveBody.innerHTML = `<tr><td colspan="7" style="color: #888; padding: 20px;">${msg}</td></tr>`;
+        liveBody.innerHTML = `<tr><td colspan="7" class="empty-cell">${msg}</td></tr>`;
     }
     const officialBody = document.getElementById('officialStandingsBody');
     if (officialBody) {
-        officialBody.innerHTML = `<tr><td colspan="6" style="color: #666; padding: 20px;">${msg}</td></tr>`;
+        officialBody.innerHTML = `<tr><td colspan="6" class="empty-cell">${msg}</td></tr>`;
     }
     const pairingsBody = document.getElementById('pairingsBody');
     if (pairingsBody) {
-        pairingsBody.innerHTML = `<tr><td colspan="5" style="color: #888; padding: 20px;">${msg}</td></tr>`;
+        pairingsBody.innerHTML = `<tr><td colspan="4" class="empty-cell">${msg}</td></tr>`;
     }
     bracketDrawnOnDemand = false;
     hideTopCutBracketTree();
@@ -3139,6 +3072,9 @@ function clearStandingsCachesAndDom(nextEventId, opts = {}) {
     renderPolishAvgPointsTable([]);
     renderCutLineBreakdownPanel([], 0, 'hard', 0, 0);
     renderTopCutPredictionPanel(null);
+    liveCut()?.update(null);
+    const resultArea = document.getElementById('tieResultArea');
+    if (resultArea) resultArea.style.display = 'none';
     stampStandingsEventMarker(nextEventId);
 }
 
@@ -3150,7 +3086,6 @@ function resetTournamentViewForEventSwitch(nextEventId) {
     bumpUiApplyGeneration();
     latestData = null;
     lastProcessFingerprint = null;
-    lastAutoCutSyncedEventId = null;
     previousPairingsResultSig = new Map();
     freshPairingsKeys = new Set();
     clearStandingsCachesAndDom(nextEventId, { loading: true });
@@ -3266,7 +3201,7 @@ function setStatusLoadIdle(message, elapsedMs, opts = {}) {
     const hasTiming = elapsedMs != null && Number.isFinite(Number(elapsedMs));
     const split = formatSplitTimingPills(opts.timingParts);
     const timing = split || (hasTiming
-        ? `<span class="load-timing-pill" title="Pełny cykl klienta: API + parse JSON + UI">⏱ cykl ${escapeHtml(formatLoadDuration(elapsedMs))}</span>`
+        ? `<span class="load-timing-pill" title="Pełny cykl klienta: API + parse JSON + UI">cykl ${escapeHtml(formatLoadDuration(elapsedMs))}</span>`
         : '');
     const totalPill = split && hasTiming
         ? `<span class="load-timing-pill" title="Suma API + parse + UI">cykl ${escapeHtml(formatLoadDuration(elapsedMs))}</span>`
@@ -3388,7 +3323,6 @@ function loadDemo2k12() {
 
         lastTrackedEventId = String(data.eventId);
         lastProcessFingerprint = null;
-        lastAutoCutSyncedEventId = null;
         currentSelectedPlayerId = null;
         simulatedResultsCache = new Map();
         tieSimResultCache.clear();
@@ -3494,7 +3428,6 @@ async function loadR15LondonPreTie() {
 
         lastTrackedEventId = String(data.eventId);
         lastProcessFingerprint = null;
-        lastAutoCutSyncedEventId = null;
         currentSelectedPlayerId = null;
         simulatedResultsCache = new Map();
         tieSimResultCache.clear();
@@ -3640,15 +3573,13 @@ function applyLoadedTournamentData(data, opts = {}) {
     if (uiGeneration !== uiApplyGeneration) return;
 
     const prefix = opts.statusPrefix || 'Zaktualizowano';
-    const bubbleNote = opts.autoSelectBubble ? ` | bubble #${cutSize}` : '';
+    const bubbleNote = opts.autoSelectBubble ? `` : '';
     const finalMs = resolveLoadElapsedMs(opts);
-    setStatusLoadIdle(`${prefix}${bubbleNote} · ${new Date().toLocaleTimeString()}`, finalMs, {
+    setStatusLoadIdle(`${prefix}${bubbleNote} · ${new Date().toLocaleTimeString('pl-PL')}`, finalMs, {
         cacheMeta: opts.cacheMeta || data?._cache || null,
         timingParts
     });
 }
-
-let lastAutoCutSyncedEventId = null;
 
 async function initDefaultEventAndAutoTrack() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -3699,13 +3630,11 @@ async function initDefaultEventAndAutoTrack() {
     const urlEventId = urlParams.get('eventId') || urlParams.get('event');
     if (urlEventId && /^\d+$/.test(urlEventId.trim())) {
         const cleanId = urlEventId.trim();
-        eventInput.value = cleanId;
-        updateActiveEventDisplay(cleanId, siteConfig.predictionAlgorithm);
+        useSessionEvent(cleanId);
         try { localStorage.setItem('lorcana_last_event_id', cleanId); } catch (e) {}
         // Load admin defaults (algo/cut/rounds) without blocking first track.
-        fetchSiteConfig().then((cfg) => {
-            updateActiveEventDisplay(cleanId, cfg.predictionAlgorithm);
-            loadCutPrefsIntoUi();
+        fetchSiteConfig().then(() => {
+            if (activeTournament && String(activeTournament.eventId) === cleanId) loadCutPrefsIntoUi();
             if (latestData) syncRoundsOverrideUi(latestData);
         }).catch(() => {});
         startTracking();
@@ -3752,7 +3681,7 @@ async function fetchData(eventId, opts = {}) {
     const allowNotModifiedRetry = opts.allowNotModifiedRetry !== false;
     const sourceLabel = getActiveTournamentSource() === 'melee' ? 'Melee' : 'PlayHub';
     setStatusLoadBusy(
-        forceRefresh ? `Odświeżanie z ${sourceLabel}…` : 'Pobieranie (API)…'
+        forceRefresh ? `Odświeżanie z ${sourceLabel}…` : 'Pobieram dane…'
     );
 
     if (activeFetchController) {
@@ -3804,13 +3733,13 @@ async function fetchData(eventId, opts = {}) {
                         allowNotModifiedRetry: false
                     });
                 }
-                setStatusLoadIdle('Brak snapshotu dla nowego ID — odśwież ponownie.', nowPerfMs() - t0, {
+                setStatusLoadIdle('Brak danych tego turnieju. Odśwież jeszcze raz.', nowPerfMs() - t0, {
                     error: true,
                     cacheMeta: headerCacheMeta
                 });
                 return;
             }
-            setStatusLoadIdle('Bez zmian · ' + new Date().toLocaleTimeString(), nowPerfMs() - t0, {
+            setStatusLoadIdle('Bez zmian · ' + new Date().toLocaleTimeString('pl-PL'), nowPerfMs() - t0, {
                 cacheMeta: headerCacheMeta || {
                     status: response.headers.get('X-Lorcana-Cache') || 'HIT',
                     ageSeconds: null,
@@ -3821,7 +3750,7 @@ async function fetchData(eventId, opts = {}) {
             return;
         }
 
-        setStatusLoadBusy('Parsowanie JSON…', `API ${formatLoadDuration(apiMs)}`);
+        setStatusLoadBusy('Czytam dane…', `API ${formatLoadDuration(apiMs)}`);
         const tParse0 = nowPerfMs();
         const data = await response.json();
         const parseMs = nowPerfMs() - tParse0;
@@ -3854,30 +3783,20 @@ async function fetchData(eventId, opts = {}) {
             return;
         }
 
-        if (lastAutoCutSyncedEventId !== String(safeEventId) && data.roundsMatches) {
-            const tcInfo = detectActualTopCutInfo(data.roundsMatches, data.standings?.standings || [], null, data);
-            if (tcInfo.isTopCutActive && tcInfo.actualBracketSize) {
-                const cutSelect = document.getElementById('cutSize');
-                if (cutSelect && Array.from(cutSelect.options || []).some(o => Number(o.value) === tcInfo.actualBracketSize)) {
-                    cutSelect.value = String(tcInfo.actualBracketSize);
-                }
-            }
-            lastAutoCutSyncedEventId = String(safeEventId);
-        }
-
-        const cutSize = parseInt(document.getElementById('cutSize')?.value || '4');
-        const cutRule = document.getElementById('cutRule')?.value || 'hard';
+        syncSessionTournament(data);
+        loadCutPrefsIntoUi(data);
+        const { cutSize, cutRule } = readUiCutPrefs();
         const fingerprint = buildDataFingerprint(data, cutSize, cutRule);
         if (fingerprint === lastProcessFingerprint && canReuseCachedEventSnapshot(rawEventId, latestData)) {
             if (loadSeq !== dataLoadSeq) return;
-            setStatusLoadIdle('Bez zmian · ' + new Date().toLocaleTimeString(), nowPerfMs() - t0, {
+            setStatusLoadIdle('Bez zmian · ' + new Date().toLocaleTimeString('pl-PL'), nowPerfMs() - t0, {
                 cacheMeta,
                 timingParts: { api: apiMs, parse: parseMs, render: 0, server: cacheMeta?.serverTimingMs }
             });
             return;
         }
 
-        setStatusLoadBusy('Render LIVE…', `API ${formatLoadDuration(apiMs)} · parse ${formatLoadDuration(parseMs)}`);
+        setStatusLoadBusy('Liczę tabelę…', `API ${formatLoadDuration(apiMs)} · parse ${formatLoadDuration(parseMs)}`);
         applyLoadedTournamentData(data, {
             statusPrefix: 'Zaktualizowano',
             loadStartedAt: t0,
@@ -3892,7 +3811,7 @@ async function fetchData(eventId, opts = {}) {
         if (aborted && activeFetchController !== controller) return;
         console.error("Błąd pobierania danych:", error);
         setStatusLoadIdle(
-            aborted ? 'Timeout pobierania (zimny PlayHub >3 min). Spróbuj ponownie.' : 'Błąd komunikacji z serwerem.',
+            aborted ? 'Play Hub nie odpowiedział w 3 minuty. Spróbuj jeszcze raz.' : 'Błąd komunikacji z serwerem.',
             nowPerfMs() - t0,
             { error: true }
         );
@@ -4081,11 +4000,12 @@ function formatStandingsPlayerName(player) {
     let parts = rawName.trim().split(/\s+/);
     if (parts.length > 1) {
         let firstName = parts[0];
-        let lastInitial = parts[parts.length - 1].charAt(0).toUpperCase();
-        displayName = `${nickname} (${firstName} ${lastInitial}.)`;
+        // Flaga albo emoji na końcu to nie nazwisko.
+        const last = parts.slice(1).reverse().find((x) => /^\p{L}/u.test(x));
+        displayName = last ? `${nickname} (${firstName} ${Array.from(last)[0].toUpperCase()}.)` : nickname;
     }
 
-    if (isPolishPlayer(player, cachedStandingsMap) && !POLISH_FLAG_REGEX.test(displayName)) {
+    if (isPolishPlayer(player, cachedStandingsMap) && !hasPolishFlag(displayName)) {
         displayName += ' 🇵🇱';
     }
     return displayName;
@@ -4453,6 +4373,13 @@ function renderTournamentMetaPanel(data, standingsList) {
 
     if (section) section.hidden = false;
 
+    const staged = data?.standings?.standings ? liveCut()?.metaHtml(data) : '';
+    if (staged) {
+        root.innerHTML = staged;
+        root.hidden = false;
+        return;
+    }
+
     const eventId = data?.eventId;
     const list = Array.isArray(standingsList)
         ? standingsList
@@ -4464,7 +4391,7 @@ function renderTournamentMetaPanel(data, standingsList) {
         root.innerHTML = `
             <div class="tournament-meta-empty">
                 Brak jeszcze rozpoznanych atramentów w tym evencie.
-                Pojawią się, gdy PlayHub poda ink pairings (albo gdy wrócisz do wcześniej widzianej rundy — cache lokalny).
+                Pojawią się, gdy Play Hub je pokaże.
             </div>`;
         root.hidden = false;
         return;
@@ -4661,7 +4588,7 @@ function renderPairingsTable() {
     const tbody = document.getElementById('pairingsBody');
     if (!tbody) return;
 
-    const scrollHost = tbody.closest('.table-responsive') || tbody.parentElement;
+    const scrollHost = tbody.closest?.('.table-responsive') || tbody.parentElement;
     const preservedScrollTop = scrollHost ? scrollHost.scrollTop : 0;
 
     let list = (cachedPairings || []).map((match, origIdx) => ({ match, origIdx }));
@@ -4693,7 +4620,7 @@ function renderPairingsTable() {
         let emptyMsg = "Oczekiwanie na wygenerowanie parowań dla tej rundy...";
         if (pairingsSearchQuery) emptyMsg = "Brak stołów lub graczy pasujących do wyszukiwania.";
         else if (filterOnlyPoles) emptyMsg = "Brak meczów z udziałem polskich graczy w tej rundzie.";
-        tbody.innerHTML = `<tr><td colspan="5" style="color: #888; padding: 20px;">${emptyMsg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${emptyMsg}</td></tr>`;
         renderPagination('pairingsPagination', 0, 1, 'changePairingsPage');
         return;
     }
@@ -4721,15 +4648,15 @@ function renderPairingsTable() {
         
         const p1 = resolvePlayer(raw1, cachedStandingsMap);
         const isBye = match.is_bye || match.bye || !raw2 || match.round_type === 'BYE';
-        const p2 = isBye ? { id: null, name: "BYE (Wolny los)" } : resolvePlayer(raw2, cachedStandingsMap);
+        const p2 = isBye ? { id: null, name: "wolny los" } : resolvePlayer(raw2, cachedStandingsMap);
         
         let name1 = p1 ? p1.name : "Nieznany";
-        if (isPolishPlayer(p1, cachedStandingsMap) && !POLISH_FLAG_REGEX.test(name1)) {
+        if (isPolishPlayer(p1, cachedStandingsMap) && !hasPolishFlag(name1)) {
             name1 += ' 🇵🇱';
         }
 
-        let name2 = isBye ? "BYE" : (p2 ? p2.name : "Nieznany");
-        if (!isBye && isPolishPlayer(p2, cachedStandingsMap) && !POLISH_FLAG_REGEX.test(name2)) {
+        let name2 = isBye ? "wolny los" : (p2 ? p2.name : "Nieznany");
+        if (!isBye && isPolishPlayer(p2, cachedStandingsMap) && !hasPolishFlag(name2)) {
             name2 += ' 🇵🇱';
         }
         
@@ -4738,30 +4665,12 @@ function renderPairingsTable() {
         const isComplete = isMatchComplete(match);
         const isDraw = match.match_is_intentional_draw || match.match_is_unintentional_draw || statusRaw === "DRAW";
 
-        let statusBadge = "";
-        let displayScore = `${score1} : ${score2}`;
-
-        if (isBye) {
-            statusBadge = `<span class="badge badge-bye">BYE</span>`;
-            displayScore = `2 : 0`;
-        } else if (isComplete) {
-            statusBadge = `<span class="badge badge-complete">Koniec</span>`;
-            
-            if (isDraw) {
-                displayScore = `<span style="color:#f1c40f;">REMIS</span>`;
-            } else {
-                displayScore = `${score1} : ${score2}`;
-            }
-        } else {
-            statusBadge = `<span class="badge badge-live">Live</span>`;
-        }
 
         const p1Won = isComplete && !isDraw && (score1 > score2 || (winnerId && p1 && String(p1.id) === String(winnerId)));
         const p2Won = isComplete && !isDraw && (score2 > score1 || (winnerId && p2 && String(p2.id) === String(winnerId)));
         
-        const p1Style = p1Won ? 'color: #2ecc71; font-weight: bold;' : '';
-        const p2Style = p2Won ? 'color: #2ecc71; font-weight: bold;' : '';
-
+        const displayScore = isBye ? 'bye' : !isComplete ? '<span class="live-dot">gra</span>' : isDraw ? 'remis' : `<b class="${p1Won ? 'ok' : 'bad'}">${score1}</b> : <b class="${p2Won ? 'ok' : 'bad'}">${score2}</b>`;
+        const sideClass = (won, lost) => (won ? 'won' : lost ? 'lost' : isDraw && isComplete ? 'drew' : '');
         const safeName1 = escapeHtml(name1);
         const safeName2 = escapeHtml(name2);
         const safeTableNum = escapeHtml(tableNum);
@@ -4779,11 +4688,10 @@ function renderPairingsTable() {
             });
 
         tr.innerHTML = `
-            <td><strong>#${safeTableNum}</strong></td>
-            <td class="player-cell-truncate" style="${p1Style}" title="${safeName1}">${cell1}</td>
+            <td class="table-tile"><small>Stół</small><strong>${safeTableNum}</strong></td>
+            <td class="player-cell-truncate ${isBye ? 'won' : sideClass(p1Won, p2Won)}" title="${safeName1}">${cell1}</td>
             <td class="score-box">${displayScore}</td>
-            <td class="player-cell-truncate" style="${p2Style}" title="${safeName2}">${cell2}</td>
-            <td>${statusBadge}</td>
+            <td class="player-cell-truncate ${isBye ? '' : sideClass(p2Won, p1Won)}" title="${safeName2}">${cell2}</td>
         `;
         frag.appendChild(tr);
     });
@@ -4906,23 +4814,21 @@ function processStandings(data, opts = {}) {
         cachedCutContext.cutRule = cutRule;
         cachedCutContext.activeRound = activeRound;
         cachedCutContext.totalRounds = totalRounds;
-        setElText('bubbleScore', '—');
-        setElText('projectedBubbleScore', '—');
-        setElText('playersInCut', '0');
-        setElText('tournamentDrawsInfo', '0 (0%)');
+        setElText('tournamentDrawsInfo', '0');
         if (typeof document !== 'undefined') {
             const liveBody = document.getElementById('liveStandingsBody');
             if (liveBody) {
-                liveBody.innerHTML = '<tr><td colspan="7" style="color: #888; padding: 20px;">Brak tabeli dla tego turnieju.</td></tr>';
+                liveBody.innerHTML = '<tr><td colspan="7" class="empty-cell">Brak tabeli dla tego turnieju.</td></tr>';
             }
             const officialBody = document.getElementById('officialStandingsBody');
             if (officialBody) {
-                officialBody.innerHTML = '<tr><td colspan="6" style="color: #666; padding: 20px;">Brak oficjalnej tabeli.</td></tr>';
+                officialBody.innerHTML = '<tr><td colspan="6" class="empty-cell">Brak oficjalnej tabeli.</td></tr>';
             }
         }
         // Same clear path as LIVE: do not leave prior event Polish/cut stats mounted.
         renderPolishAvgPointsTable([]);
-        renderCutLineBreakdownPanel([], cutSize, cutRule, activeRound, totalRounds);
+        renderCutLineBreakdownPanel([], cutSize, cutRule);
+        liveCut()?.update(data);
         stampStandingsEventMarker(data.eventId);
         return;
     }
@@ -5010,27 +4916,6 @@ function processStandings(data, opts = {}) {
         p.liveRank = idx + 1;
     });
 
-    // 3. Obliczenia progu Cut
-    let bubbleIndex = Math.min(cutSize - 1, liveStandings.length - 1);
-    let currentBubbleScore = liveStandings[bubbleIndex].livePoints;
-    let playersInCut = cutRule === 'soft' 
-        ? liveStandings.filter(p => p.livePoints >= currentBubbleScore).length 
-        : cutSize;
-
-    const projectedFinalBubble = projectEndOfSwissCutBubble({
-        liveBubble: currentBubbleScore,
-        activeRound,
-        totalRounds,
-        standingsRound,
-        liveInProgress: isLiveRoundInProgress,
-        liveMatchesTotal: pairingsList.length,
-        liveMatchesComplete: countCompletedPairings(pairingsList)
-    });
-
-    setElText('bubbleScore', currentBubbleScore);
-    setElText('projectedBubbleScore', projectedFinalBubble);
-    setElText('playersInCut', playersInCut);
-
     const drawStats = calculateTournamentDrawStats(data, pairingsList);
     setElText('tournamentDrawsInfo', `${drawStats.drawMatches} (${drawStats.pct}%)`);
     const drawCardEl = document.getElementById('tournamentDrawsInfo');
@@ -5044,6 +4929,8 @@ function processStandings(data, opts = {}) {
     tieSimResultCache.clear();
 
     // 5. LIVE first (virtualized). Secondary panels: caller may defer after first paint.
+    cachedLiveStandings = liveStandings;
+    liveCut()?.update(data);
     renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, totalRounds);
     stampStandingsEventMarker(data.eventId);
     updatePolesFilterUI();
@@ -5114,7 +5001,7 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
         else if (filterOnlyPoles) emptyMsg = "Brak graczy z Polski w tabeli LIVE.";
         else if (currentLiveStatusFilter !== 'all') emptyMsg = "Brak graczy pasujących do wybranego filtra statusu.";
 
-        tbody.innerHTML = '<tr><td colspan="8" style="color: #888; padding: 20px;">' + emptyMsg + '</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">' + emptyMsg + '</td></tr>';
         if (infoEl) infoEl.style.display = 'none';
         renderPagination('livePagination', 0, 1, 'changeLivePage');
         liveVirtLastWindowKey = '';
@@ -5141,11 +5028,13 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
     currentPages.live = pageFromScroll;
 
     const prizeCtx = getPrizeChipEvalContext();
+    const live = liveCut();
+    const lastIn = live?.lastIn() ?? ctx.cutSize;
     const frag = document.createDocumentFragment();
     if (win.topPad > 0) {
         const topSpacer = document.createElement('tr');
         topSpacer.className = 'live-virt-spacer';
-        topSpacer.innerHTML = '<td colspan="8" style="height:' + win.topPad + 'px;"></td>';
+        topSpacer.innerHTML = '<td colspan="7" style="height:' + win.topPad + 'px;"></td>';
         frag.appendChild(topSpacer);
     }
 
@@ -5156,7 +5045,7 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
         const tr = document.createElement('tr');
         tr.className = "clickable-row";
         tr.style.height = LIVE_ROW_HEIGHT + 'px';
-        tr.title = "Kliknij = nagrody („O co jeszcze gramy”) + Can I take a TIE";
+        tr.title = 'Kliknij, żeby sprawdzić, czy ten gracz może wziąć remis';
         tr.onclick = () => selectPlayerForTie(playerId);
 
         const formattedName = formatStandingsPlayerName(player);
@@ -5167,20 +5056,25 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
         const cached = simulatedResultsCache.get(String(playerId));
         const sim = cached?.sim;
 
-        const inCut = (displayRank <= ctx.cutSize);
-        const { ptsNeededText, strategyText, rowClass } = derivePlayerStrategy(sim, inCut);
-        const cutBadgeHtml = getCutStatusBadge(player, sim, inCut, ctx.cutSize, sim?.matchesLeft);
+        const inCut = displayRank <= lastIn;
+        const { ptsNeededText, strategyText } = derivePlayerStrategy(sim, inCut);
+        const fx = live?.player(playerId);
+        const plan = sim && ptsNeededText !== '—' && ptsNeededText !== 'Koniec'
+            ? '<small class="plan-note" title="' + escapeHtml(strategyText.replace(/\s*\(\d+%\)/, '')) + '">' + escapeHtml(ptsNeededText.replace('0 pkt (LOCKED)', 'cut pewny').replace(/\bWIN\b/g, 'wygrana').replace(/\bTIE\b/g, 'remis')) + '</small>' : '';
+        const chanceHtml = fx
+            ? '<span class="chance chance--' + fx.cls + '" title="' + escapeHtml(fx.tip) + '">' + fx.text + '</span>'
+            : '<span class="chance chance--' + (inCut ? 'ok' : 'bad') + '">' + (inCut ? 'w cucie' : 'poza') + '</span>';
+        const rowClass = displayRank === lastIn ? 'cut-line' : '';
         const prizeChipsHtml = renderPrizeStatusChipsHtml(playerId, prizeCtx);
 
         let pointsDisplay = '<strong>' + player.livePoints + '</strong>';
         if (player.delta > 0) {
-            pointsDisplay += ' <span style="font-size: 11px; color: #2ecc71;">(+' + player.delta + ')</span>';
+            pointsDisplay += ' <span class="delta">+' + player.delta + '</span>';
         }
 
         tr.className += " " + rowClass;
         if (currentSelectedPlayerId && String(playerId) === String(currentSelectedPlayerId)) {
-            tr.style.outline = "2px solid #3498db";
-            tr.style.backgroundColor = "rgba(52, 152, 219, 0.2)";
+            tr.className += ' is-selected';
         }
 
         const safeName = escapeHtml(formattedName);
@@ -5192,21 +5086,20 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
         });
 
         tr.innerHTML =
-            '<td><strong>' + displayRank + '</strong></td>' +
+            '<td class="rank"><strong>' + displayRank + '</strong></td>' +
             '<td class="player-cell-truncate" style="text-align: left;" title="' + safeName + '">' + nameCellHtml + '</td>' +
             '<td>' + pointsDisplay + '</td>' +
+            '<td class="tiebreaker omwp-clickable" title="Rywale i tiebreakery" onclick="event.stopPropagation(); openOmwpInspector(\'' + safePlayerId + '\')">' + omwp + '<small>' + gwp + ' / ' + ogwp + '</small></td>' +
             '<td class="prize-chips-cell">' + prizeChipsHtml + '</td>' +
-            '<td class="tiebreaker omwp-clickable" title="Kliknij, aby otworzyć Inspektora Tiebreakerów (OMW% / GW% / OGW%)" onclick="event.stopPropagation(); openOmwpInspector(\'' + safePlayerId + '\')">' + omwp + ' / ' + gwp + ' / ' + ogwp + ' \uD83D\uDD0D</td>' +
-            '<td><strong>' + ptsNeededText + '</strong></td>' +
-            '<td class="strategy">' + strategyText + '</td>' +
-            '<td>' + cutBadgeHtml + '</td>';
+            '<td>' + chanceHtml + plan + '</td>' +
+            '<td class="place-cell">' + (fx ? fx.place : '–') + '</td>';
         frag.appendChild(tr);
     }
 
     if (win.bottomPad > 0) {
         const bottomSpacer = document.createElement('tr');
         bottomSpacer.className = 'live-virt-spacer';
-        bottomSpacer.innerHTML = '<td colspan="8" style="height:' + win.bottomPad + 'px;"></td>';
+        bottomSpacer.innerHTML = '<td colspan="7" style="height:' + win.bottomPad + 'px;"></td>';
         frag.appendChild(bottomSpacer);
     }
 
@@ -5215,7 +5108,7 @@ function renderLiveStandingsTable(liveStandings, cutSize, cutRule, activeRound, 
 
     if (infoEl) {
         infoEl.style.display = 'block';
-        infoEl.textContent = 'Widok wirtualny: wiersze ' + (win.start + 1) + '-' + win.end + ' z ' + totalItems + ' (w DOM <= ' + LIVE_MAX_DOM_ROWS + ')';
+        infoEl.textContent = totalItems + ' graczy';
     }
 
     renderPagination('livePagination', totalItems, currentPages.live, 'changeLivePage');
@@ -5237,7 +5130,7 @@ function renderOfficialStandingsTable(standings, cutSize, cutRule) {
     syncPrizeChipsLegends();
 
     if (!cachedOfficialStandings || cachedOfficialStandings.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="color: #666; padding: 20px;">Brak oficjalnej tabeli.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Brak oficjalnej tabeli.</td></tr>`;
         renderPagination('officialPagination', 0, 1, 'changeOfficialPage');
         return;
     }
@@ -5249,7 +5142,7 @@ function renderOfficialStandingsTable(standings, cutSize, cutRule) {
     }
 
     if (officialList.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="color: #888; padding: 20px;">Brak graczy z Polski w oficjalnej tabeli.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">Brak graczy z Polski w oficjalnej tabeli.</td></tr>`;
         renderPagination('officialPagination', 0, 1, 'changeOfficialPage');
         return;
     }
@@ -5263,9 +5156,7 @@ function renderOfficialStandingsTable(standings, cutSize, cutRule) {
 
     const start = (currentPages.official - 1) * PAGE_SIZE;
     const pageItems = officialList.slice(start, start + PAGE_SIZE);
-    const prizeCtx = getPrizeChipEvalContext();
-    // Oficjalna tabela: oceń chipy względem oficjalnych standings (nie LIVE).
-    prizeCtx.standings = cachedOfficialStandings;
+
 
     tbody.innerHTML = "";
 
@@ -5274,7 +5165,7 @@ function renderOfficialStandingsTable(standings, cutSize, cutRule) {
         const playerId = player.player?.id ?? player.id;
         const tr = document.createElement('tr');
         tr.className = 'clickable-row';
-        tr.title = 'Kliknij = „O co jeszcze gramy”';
+        tr.title = 'Kliknij, żeby sprawdzić tego gracza';
         tr.onclick = () => selectPlayerForTie(playerId);
         const formattedName = formatStandingsPlayerName(player);
         const safeName = escapeHtml(formattedName);
@@ -5287,21 +5178,18 @@ function renderOfficialStandingsTable(standings, cutSize, cutRule) {
             eventId: latestData?.eventId,
             playerId
         });
-        const prizeChipsHtml = renderPrizeStatusChipsHtml(playerId, prizeCtx);
         
         const inCut = ctx.cutRule === 'soft' 
             ? player.match_points >= bubbleScore 
             : (displayRank <= ctx.cutSize);
 
-        tr.className += inCut ? " safe" : (player.match_points >= bubbleScore ? " bubble" : " dead");
         tr.innerHTML = `
-            <td>${displayRank}</td>
+            <td class="rank"><strong>${displayRank}</strong></td>
             <td class="player-cell-truncate" style="text-align: left;" title="${safeName}">${nameCellHtml}</td>
             <td><strong>${player.match_points}</strong></td>
-            <td class="prize-chips-cell">${prizeChipsHtml}</td>
             <td>${safeRecord}</td>
-            <td class="tiebreaker omwp-clickable" title="Kliknij, aby otworzyć Inspektora Tiebreakerów (OMW% / GW% / OGW%)" onclick="event.stopPropagation(); openOmwpInspector('${safePlayerId}')">${omwp} / ${gwp} / ${ogwp} 🔍</td>
-            <td>${inCut ? 'W Cut' : 'Poza Cut'}</td>
+            <td class="tiebreaker omwp-clickable" title="Rywale i tiebreakery" onclick="event.stopPropagation(); openOmwpInspector('${safePlayerId}')">${omwp}<small>${gwp} / ${ogwp}</small></td>
+            <td><span class="chance chance--${inCut ? 'ok' : 'bad'}">${inCut ? 'w cucie' : 'poza'}</span></td>
         `;
         tbody.appendChild(tr);
     });
@@ -5402,110 +5290,30 @@ function selectPlayerForTie(playerId, opts = {}) {
     }
 }
 
-function showTieSimLoadingBanner() {
-    const banner = document.getElementById('tieRecommendationBanner');
-    if (!banner) return;
-    banner.className = 'recommendation-box rec-risk';
-    const algo = siteConfig.predictionAlgorithm || 'hybrid';
-    const label = algo === 'exact'
-        ? 'enumeracja exact / Monte Carlo'
-        : (algo === 'hybrid' ? 'tryb hybrid (exact lub MC)' : 'Monte Carlo');
-    banner.innerHTML = `⏳ <strong>Liczenie strategii TIE…</strong> ${label} w tle (UI pozostaje responsywne).`;
-}
-
 function applyTieSimulationResults(simResults, targetPlayer, myOpponent, myMatch, activeRound, totalRounds, cutSize, timingMs = null) {
     if (!simResults || !targetPlayer) return;
     if (String(currentSelectedPlayerId) !== String(targetPlayer.player?.id || targetPlayer.id)) return;
 
     simulatedResultsCache.set(String(currentSelectedPlayerId), { sim: simResults, opp: myOpponent });
-    if (timingMs != null && Number.isFinite(timingMs)) {
-        lastTieSimMs = timingMs;
-        try { console.log(`[Can I Tie] symulacja: ${timingMs} ms`); } catch (e) {}
-        const timingEl = document.getElementById('tieSimTimingDisplay');
-        if (timingEl) {
-            timingEl.style.display = 'inline';
-            timingEl.textContent = `Can I Tie: ${timingMs} ms`;
-        }
-    }
+    if (timingMs != null && Number.isFinite(timingMs)) lastTieSimMs = timingMs;
 
-    const formattedName = formatStandingsPlayerName(targetPlayer);
-    setElText('selectedPlayerName', formattedName);
-    setElText('selectedPlayerTable', myMatch ? `(Stół #${myMatch.table_number || myMatch.tableNumber || '?'} vs ${myOpponent?.name || 'BYE'})` : "");
-    const baseOmw = ((targetPlayer.opponent_match_win_percentage || 0) * 100).toFixed(1);
-    const baseGw = ((targetPlayer.game_win_percentage || 0) * 100).toFixed(1);
-    const baseOgw = ((targetPlayer.opponent_game_win_percentage || 0) * 100).toFixed(1);
-    let scopeNote = '';
-    if (simResults.scoped) {
-        scopeNote = ` | scope ${simResults.scopedPlayerCount}/${simResults.fullPlayerCount}`;
-    }
-    let methodNote = '';
-    if (simResults.method === 'exact') {
-        methodNote = ' | exact';
-    } else if (simResults.method === 'montecarlo_fallback') {
-        methodNote = ' | MC (fallback)';
-    } else if (simResults.method === 'montecarlo') {
-        methodNote = ` | MC×${simResults.simCountUsed || '?'}`;
-    }
-    if (simResults.fromCache) methodNote += ' · cache';
-    setElText('selectedPlayerBaseStats', `Stan bazowy: ${targetPlayer.match_points} pkt | OMW: ${baseOmw}% | GW: ${baseGw}% | OGW: ${baseOgw}%${scopeNote}${methodNote}`);
-
-    const tieRoundContextEl = document.getElementById('tieRoundContext');
-    if (tieRoundContextEl) {
-        if (simResults.matchesLeft === 0) {
-            tieRoundContextEl.innerHTML = `
-                <span class="round-pill">🎯 Wszystkie rundy rozegrane (${totalRounds}/${totalRounds})</span>
-                <span class="round-pill" style="background: rgba(46, 204, 113, 0.2); color: #2ecc71; border-color: #2ecc71;">🏆 Turniej / Faza Swiss zakończona</span>
-            `;
-        } else {
-            let matchStatePill = "";
-            if (simResults.isCurrentMatchFinished) {
-                matchStatePill = `<span style="color: #2ecc71;">✅ Twój mecz w R${activeRound} jest zakończony.</span>`;
-            } else if (myMatch) {
-                const safeTbl = escapeHtml(myMatch.table_number || myMatch.tableNumber || '?');
-                const safeOpp = escapeHtml(myOpponent?.name || 'BYE');
-                matchStatePill = `<span>⚔️ Stół #${safeTbl} vs <strong>${safeOpp}</strong></span>`;
-            }
-
-            let roundWord = simResults.matchesLeft === 1 ? 'mecz' : (simResults.matchesLeft >= 2 && simResults.matchesLeft <= 4 ? 'mecze' : 'meczów');
-            tieRoundContextEl.innerHTML = `
-                <span class="round-pill">🎯 Runda ${activeRound} z ${totalRounds}</span>
-                <span class="round-pill">⏳ Pozostało do rozegrania: ${simResults.matchesLeft} ${roundWord}</span>
-                ${matchStatePill}
-            `;
-        }
-    }
-
-    const currentMatchScenariosWrapper = document.getElementById('currentMatchScenariosWrapper');
-    if (currentMatchScenariosWrapper) {
-        currentMatchScenariosWrapper.style.display = simResults.matchesLeft === 0 ? 'none' : 'block';
-    }
-
-    renderDoubleTiePrompt(simResults, targetPlayer, myOpponent, totalRounds);
-    renderMultiRoundScenarios(simResults);
-
-    const currentMatchBasePts = targetPlayer.match_points;
-    setElText('tieCurrentRoundNum', activeRound);
-    setElText('chanceTieDisplay', simResults.chanceTie + "%");
-    setElText('ptsTieDisplay', `Pkt po TIE: ${currentMatchBasePts + 1}`);
-    setElText('oppTieChanceDisplay', myOpponent ? `Rywal po TIE: ${simResults.oppChanceTie}%` : `Brak rywala`);
-
-    setElText('chanceWinDisplay', simResults.chanceWin + "%");
-    setElText('ptsWinDisplay', `Pkt po WIN: ${currentMatchBasePts + 3}`);
-
-    setElText('chanceLossDisplay', simResults.chanceLoss + "%");
-    setElText('ptsLossDisplay', `Pkt po LOSS: ${currentMatchBasePts}`);
-
-    updateRecommendationBanner(simResults, myMatch, targetPlayer, myOpponent, activeRound, totalRounds);
-    if (timingMs != null && Number.isFinite(timingMs)) {
-        const banner = document.getElementById('tieRecommendationBanner');
-        if (banner && banner.innerHTML) {
-            banner.innerHTML += ` <span class="tie-timing-pill" title="Czas Monte Carlo Can I Tie">⏱ ${timingMs} ms</span>`;
-        }
-    }
     renderPlayDrawSeedingPanel(targetPlayer, myOpponent, simResults.isCurrentMatchFinished, cachedLiveStandings, cutSize);
     maybeRefreshDrawnBracket(cachedLiveStandings, cutSize);
     recalculateNextRoundPairingsPredictor(simResults, targetPlayer, activeRound, totalRounds);
     renderLiveStandingsTable();
+}
+
+function renderSelectedPlayerHeader(player, match, opponent) {
+    setElText('selectedPlayerName', formatStandingsPlayerName(player));
+    const live = cachedLiveStandings.find((p) => String(p.player?.id ?? p.id) === String(player.player?.id ?? player.id)) || player;
+    const table = match?.table_number ?? match?.tableNumber;
+    const bits = [
+        live.liveRank ? `${live.liveRank}. miejsce` : '',
+        `${live.livePoints ?? player.match_points} pkt`,
+        `OMW ${((live.opponent_match_win_percentage || 0) * 100).toFixed(1).replace('.', ',')}%`,
+        match ? `${table && table !== -1 ? `stół ${table}, ` : ''}${opponent?.name ? `vs ${opponent.name}` : 'wolny los'}` : ''
+    ].filter(Boolean);
+    setElText('selectedPlayerBaseStats', bits.join(' · '));
 }
 
 function recalculateTieForSelectedPlayer() {
@@ -5564,7 +5372,7 @@ function recalculateTieForSelectedPlayerNow() {
         const liveBubbleIdx = Math.min(cutSize - 1, cachedLiveStandings.length - 1);
         bubbleScore = cachedLiveStandings[liveBubbleIdx]?.livePoints ?? bubbleScore;
     }
-    const projectedFinalBubble = projectEndOfSwissCutBubble({
+    const projectedFinalBubble = liveCut()?.line() ?? projectEndOfSwissCutBubble({
         liveBubble: bubbleScore,
         activeRound,
         totalRounds,
@@ -5575,7 +5383,8 @@ function recalculateTieForSelectedPlayerNow() {
     });
 
     const selectedIdAtStart = String(currentSelectedPlayerId);
-    showTieSimLoadingBanner();
+    renderSelectedPlayerHeader(targetPlayer, myMatch, myOpponent);
+    liveCut()?.renderTie(currentSelectedPlayerId);
 
     const ctx = prepareTieSimulationContext(
         targetPlayer, myOpponent, standings, pairingsList, standingsMap,
@@ -5606,174 +5415,8 @@ function recalculateTieForSelectedPlayerNow() {
     }).catch((err) => {
         console.error('Błąd symulacji TIE:', err);
         if (String(currentSelectedPlayerId) !== selectedIdAtStart) return;
-        const banner = document.getElementById('tieRecommendationBanner');
-        if (banner) {
-            banner.className = 'recommendation-box rec-danger';
-            banner.innerHTML = '🛑 <strong>Błąd symulacji TIE.</strong> Spróbuj ponownie wybrać gracza.';
-        }
     });
 }
-function renderDoubleTiePrompt(sim, targetPlayer, myOpponent, totalRounds) {
-    const panel = document.getElementById('doubleTiePromptPanel');
-    const titleEl = document.getElementById('doubleTiePromptTitle');
-    const badgeEl = document.getElementById('doubleTieVerdictBadge');
-    const descEl = document.getElementById('doubleTiePromptDesc');
-    const oppNoteEl = document.getElementById('doubleTieOpponentNote');
-    if (!panel || !badgeEl || !descEl) return;
-
-    if (!sim || sim.matchesLeft === 0) {
-        panel.style.display = 'none';
-        return;
-    }
-
-    panel.style.display = 'block';
-    const oppName = escapeHtml(myOpponent?.name || "Twój rywal");
-
-    if (sim.matchesLeft >= 2) {
-        const rest = sim.matchesLeft - 2;
-        if (titleEl) {
-            titleEl.innerText = rest > 0
-                ? `🤝 Plan na następne 2 gry (zostało ${sim.matchesLeft} meczów Swiss)`
-                : "🤝 Czy 2 remisy z rzędu (2x ID) dają mi Top Cut?";
-        }
-        
-        if (sim.chanceDoubleTie >= 90) {
-            badgeEl.className = 'verdict-badge verdict-yes';
-            badgeEl.innerText = `TAK (${sim.chanceDoubleTie}%)`;
-            descEl.innerHTML = `🎉 <strong>PEWNY AWANS:</strong> 2 remisy z rzędu (ID teraz oraz w kolejnej rundzie) dadzą Ci łącznie <strong>${sim.ptsDoubleTie} pkt</strong>. Szacowany próg Top Cut to ok. <strong>${sim.projectedBubble} pkt</strong>. Matematyka daje Ci aż <strong>${sim.chanceDoubleTie}%</strong> szans na wejście do fazy pucharowej! Możesz bezpiecznie brać Intentional Draw.`;
-        } else if (sim.chanceDoubleTie >= 75) {
-            badgeEl.className = 'verdict-badge verdict-maybe';
-            badgeEl.innerText = `BARDZO PRAWDOPODOBNE (${sim.chanceDoubleTie}%)`;
-            descEl.innerHTML = `🟡 <strong>WYSOKA SZANSA, ALE PILNUJ TIEBREAKERÓW:</strong> Po 2 remisach kończysz z <strong>${sim.ptsDoubleTie} pkt</strong> (${sim.chanceDoubleTie}% szans na Cut). Jesteś blisko progu – o awansie mogą zadecydować tiebreakery OMWP. Jeśli Twój rywal ma gorsze OMWP, może woleć grać o zwycięstwo.`;
-        } else if (sim.chanceDoubleTie >= 45) {
-            badgeEl.className = 'verdict-badge verdict-bubble';
-            badgeEl.innerText = `RYZYKOWNE / BUBBLE (${sim.chanceDoubleTie}%)`;
-            descEl.innerHTML = `⚠️ <strong>STREFA BUBBLE:</strong> 2 remisy to za duże ryzyko (tylko <strong>${sim.chanceDoubleTie}%</strong> szans). Prawdopodobnie wyprzedzą Cię gracze z niższych stołów, którzy wygrają swoje mecze. <strong>Lepsza strategia:</strong> powalcz o przynajmniej 1 zwycięstwo – scenariusz 1x WIN + 1x TIE podnosi Twoje szanse aż do <strong>${sim.chanceWinTie}%</strong>!`;
-        } else {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `NIE (${sim.chanceDoubleTie}%)`;
-            descEl.innerHTML = `🛑 <strong>2 REMISY TO ZA MAŁO:</strong> Dwa remisy z rzędu dają tylko <strong>${sim.chanceDoubleTie}%</strong> szans. Kończysz z ${sim.ptsDoubleTie} pkt, podczas gdy próg odcięcia wyniesie ok. ${sim.projectedBubble} pkt. <strong>Musisz wygrać co najmniej jeden mecz</strong> (1x WIN + 1x TIE daje Ci <strong>${sim.chanceWinTie}%</strong> szans).`;
-        }
-        if (rest > 0 && descEl) {
-            descEl.innerHTML += ` Horyzont strategii to <strong>następne 2 gry</strong>; pozostałe ${rest} ${rest === 1 ? 'mecz' : 'mecze'} Swiss dolicza Monte Carlo do progu końca Swiss (~${sim.projectedBubble} pkt).`;
-        }
-
-        if (myOpponent && oppNoteEl) {
-            if (sim.oppChanceDoubleTie >= 85) {
-                oppNoteEl.innerHTML = `🤝 <strong>Wspólny interes:</strong> ${oppName} przy 2 remisach z rzędu również wchodzi do Cutu na <strong>${sim.oppChanceDoubleTie}%</strong>. Oboje macie idealną sytuację na obopólny ID!`;
-            } else if (sim.oppChanceDoubleTie < 50) {
-                oppNoteEl.innerHTML = `⚠️ <strong>Uwaga na rywala:</strong> ${oppName} przy 2 remisach ma tylko <strong>${sim.oppChanceDoubleTie}%</strong> szans. Może odrzucić propozycję remisu, bo desperacko potrzebuje 3 punktów (WIN)!`;
-            } else {
-                oppNoteEl.innerHTML = `ℹ️ Szansa rywala (${oppName}) przy podwójnym remisie wynosi ok. <strong>${sim.oppChanceDoubleTie}%</strong>.`;
-            }
-        } else if (oppNoteEl) {
-            oppNoteEl.innerHTML = '';
-        }
-    } else {
-        // matchesLeft === 1
-        if (titleEl) titleEl.innerText = "🏁 Ostatnia runda: Czy remis (ID) daje mi Top Cut?";
-        
-        if (sim.chanceTie >= 90) {
-            badgeEl.className = 'verdict-badge verdict-yes';
-            badgeEl.innerText = `TAK (${sim.chanceTie}%)`;
-            const methodLabel = sim.method === 'exact'
-                ? 'enumeracja exact'
-                : 'szacunek Monte Carlo';
-            descEl.innerHTML = `🎉 <strong>BARDZO WYSOKA SZANSA:</strong> To ostatnia runda! Remis daje Ci łącznie <strong>${(targetPlayer.livePoints || targetPlayer.match_points) + 1} pkt</strong> i ${methodLabel} <strong>${sim.chanceTie}%</strong> na Top Cut` +
-                (sim.method === 'exact' ? '.' : ' — to nie jest matematyczna pewność.');
-        } else if (sim.chanceTie >= 75) {
-            badgeEl.className = 'verdict-badge verdict-maybe';
-            badgeEl.innerText = `PRAWDOPODOBNE (${sim.chanceTie}%)`;
-            descEl.innerHTML = `🟡 <strong>DOBRA SZANSA:</strong> Remis daje Ci <strong>${sim.chanceTie}%</strong> szans na Top Cut. O ewentualnym wypadnięciu zadecydują ułamki procenta OMWP.`;
-        } else if (sim.chanceTie >= 45) {
-            badgeEl.className = 'verdict-badge verdict-bubble';
-            badgeEl.innerText = `RYZYKOWNE (${sim.chanceTie}%)`;
-            descEl.innerHTML = `⚠️ <strong>STREFA BUBBLE:</strong> Remis daje Ci tylko <strong>${sim.chanceTie}%</strong> szans. Przy remisie ryzykujesz wypadnięciem z Top Cutu! Wygrana daje <strong>${sim.chanceWin}%</strong>.`;
-        } else {
-            badgeEl.className = 'verdict-badge verdict-no';
-            badgeEl.innerText = `NIE (${sim.chanceTie}%)`;
-            descEl.innerHTML = `🛑 <strong>REMIS NIE DAJE AWANSU:</strong> Remis to zaledwie <strong>${sim.chanceTie}%</strong> szans. Twoja jedyna droga do Top Cutu to wygrana (WIN daje <strong>${sim.chanceWin}%</strong> szans).`;
-        }
-
-        if (myOpponent && oppNoteEl) {
-            if (sim.oppChanceTie >= 85) {
-                oppNoteEl.innerHTML = `🤝 <strong>Rywal:</strong> ${oppName} przy remisie również awansuje (${sim.oppChanceTie}%). Zgoda na ID jest bardzo prawdopodobna!`;
-            } else if (sim.oppChanceTie < 50) {
-                oppNoteEl.innerHTML = `⚠️ <strong>Rywal:</strong> ${oppName} przy remisie ma tylko ${sim.oppChanceTie}% szans i prawdopodobnie odrzuci ID.`;
-            } else {
-                oppNoteEl.innerHTML = `ℹ️ Szansa rywala (${oppName}) po remisie: ${sim.oppChanceTie}%.`;
-            }
-        } else if (oppNoteEl) {
-            oppNoteEl.innerHTML = '';
-        }
-    }
-}
-
-function renderMultiRoundScenarios(sim) {
-    const wrapper = document.getElementById('multiRoundScenariosWrapper');
-    const grid = document.getElementById('multiRoundScenarioGrid');
-    if (!wrapper || !grid) return;
-
-    if (sim.matchesLeft < 2) {
-        wrapper.style.display = 'none';
-        return;
-    }
-
-    wrapper.style.display = 'block';
-
-    const getCardColor = (c) => c >= 80 ? '#2ecc71' : (c >= 50 ? '#f1c40f' : '#e74c3c');
-    const getTag = (c) => c >= 85 ? 'Bezpieczny' : (c >= 50 ? 'Bubble' : 'Za mało');
-
-    const cards = [
-        {
-            title: '2x TIE (Remisy z rzędu)',
-            chance: sim.chanceDoubleTie,
-            pts: sim.ptsDoubleTie,
-            color: getCardColor(sim.chanceDoubleTie),
-            tag: getTag(sim.chanceDoubleTie)
-        },
-        {
-            title: '1x WIN + 1x TIE',
-            chance: sim.chanceWinTie,
-            pts: sim.ptsWinTie,
-            color: getCardColor(sim.chanceWinTie),
-            tag: getTag(sim.chanceWinTie)
-        },
-        {
-            title: '1x WIN + 1x LOSS',
-            chance: sim.chanceWinLoss,
-            pts: sim.ptsWinLoss,
-            color: getCardColor(sim.chanceWinLoss),
-            tag: getTag(sim.chanceWinLoss)
-        },
-        {
-            title: '1x TIE + 1x LOSS',
-            chance: sim.chanceTieLoss,
-            pts: sim.ptsTieLoss,
-            color: getCardColor(sim.chanceTieLoss),
-            tag: getTag(sim.chanceTieLoss)
-        },
-        {
-            title: '2x WIN (Komplet)',
-            chance: sim.chanceDoubleWin,
-            pts: sim.ptsDoubleWin,
-            color: getCardColor(sim.chanceDoubleWin),
-            tag: getTag(sim.chanceDoubleWin)
-        }
-    ];
-
-    grid.innerHTML = cards.map(c => `
-        <div class="scenario-card">
-            <div class="scenario-title">${c.title}</div>
-            <div class="scenario-chance" style="color: ${c.color};">${c.chance}%</div>
-            <div class="scenario-pts">Punkty: <strong>${c.pts}</strong></div>
-            <div class="scenario-tag" style="background: rgba(${c.chance >= 80 ? '46,204,113' : (c.chance >= 50 ? '241,196,15' : '231,76,60')}, 0.2); color: ${c.color};">
-                ${c.tag}
-            </div>
-        </div>
-    `).join('');
-}
-
 function prepareTieSimulationContext(targetPlayer, myOpponent, standings, pairingsList, standingsMap, cutSize, cutRule, currentRound, totalRounds, projectedFinalBubble, isLiveRoundInProgress = true, simCountOverride = null) {
     const fullPlayerCount = Array.isArray(standings) ? standings.length : 0;
     const targetId = targetPlayer.player.id;
@@ -6068,131 +5711,6 @@ function runLiveTieSimulation(targetPlayer, myOpponent, standings, pairingsList,
         isLiveRoundInProgress, simCountOverride
     );
     return getTieSimCore().executePreparedTieSimulation(ctx);
-}
-
-function updateRecommendationBanner(sim, myMatch, targetPlayer, myOpponent, activeRound, totalRounds) {
-    const banner = document.getElementById('tieRecommendationBanner');
-    if (!banner || !sim) return;
-
-    if (sim.matchesLeft === 0) {
-        const cutSize = cachedCutContext.cutSize || 4;
-        const rank = targetPlayer.liveRank || targetPlayer.rank || 999;
-        const inCut = rank <= cutSize;
-        if (inCut) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `🏆 <strong>TURNIEJ ZAKOŃCZONY:</strong> Faza Swiss dobiegła końca. Gracz zakwalifikował się do Top Cut (miejsce #${rank}) z dorobkiem <strong>${targetPlayer.livePoints || targetPlayer.match_points} pkt</strong>!`;
-        } else {
-            banner.className = "recommendation-box rec-danger";
-            banner.innerHTML = `🏁 <strong>TURNIEJ ZAKOŃCZONY:</strong> Faza Swiss dobiegła końca. Gracz ukończył turniej na miejscu #${rank} (<strong>${targetPlayer.livePoints || targetPlayer.match_points} pkt</strong>) poza strefą Top Cut.`;
-        }
-        return;
-    }
-
-    const oppName = escapeHtml(myOpponent?.name || "Twój rywal");
-
-    if (!myOpponent) {
-        if (sim.chanceTie >= 80) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `🎉 <strong>PEWNY AWANS (${sim.chanceTie}%):</strong> Masz wolny los (BYE) lub jesteś bezpieczny w Top Cut!`;
-        } else {
-            banner.className = "recommendation-box rec-risk";
-            banner.innerHTML = `⚠️ <strong>SZANSA PO REMISIE: ${sim.chanceTie}%:</strong> Gra o wygraną daje ${sim.chanceWin}%.`;
-        }
-        return;
-    }
-
-    if (sim.matchesLeft >= 2) {
-        if (sim.chanceDoubleTie >= 85 && sim.oppChanceDoubleTie >= 85) {
-            banner.className = "recommendation-box rec-safe";
-            banner.innerHTML = `
-                🤝 <strong>PODWÓJNY ZŁOTY REMIS (PEWNY 2x ID):</strong> Do końca fazy Swiss pozostało ${sim.matchesLeft} meczów. 
-                Zarówno Ty (<strong>${sim.chanceDoubleTie}%</strong>), jak i ${oppName} (<strong>${sim.oppChanceDoubleTie}%</strong>) wchodzicie do Top Cut przy 2 remisach z rzędu! 
-                <strong>Zaproponuj remis już w tej rundzie – rywal ma dokładnie taki sam interes i powinien natychmiast przyjąć ID!</strong>
-            `;
-            return;
-        }
-
-        if (sim.chanceDoubleTie >= 75 && sim.oppChanceDoubleTie < 50) {
-            banner.className = "recommendation-box rec-warning";
-            banner.innerHTML = `
-                ⚠️ <strong>ASYMETRIA TABELI (RYWAL MOŻE ODRZUCIĆ ID):</strong> 2 remisy z rzędu dają Ci aż <strong>${sim.chanceDoubleTie}%</strong> awansu, 
-                ale Twój rywal (${oppName}) przy 2 remisach ma tylko <strong>${sim.oppChanceDoubleTie}%</strong> szans na Cut. 
-                <strong>Rywal może odmówić remisu i chcieć grać o 3 punkty!</strong> Zaproponuj ID, ale przygotuj się do twardej walki o zwycięstwo.
-            `;
-            return;
-        }
-
-        if (sim.chanceDoubleTie < 50 && sim.chanceWinTie >= 75) {
-            banner.className = "recommendation-box rec-risk";
-            banner.innerHTML = `
-                🎯 <strong>2x TIE TO ZA MAŁO – POTRZEBNA 1 WYGRANA:</strong> Dwa remisy z rzędu dają tylko <strong>${sim.chanceDoubleTie}%</strong> szans. 
-                Aby bezpiecznie wejść do Top Cutu, musisz w pozostałych 2 rundach wygrać przynajmniej 1 mecz (scenariusz 1x WIN + 1x TIE podnosi szanse do <strong>${sim.chanceWinTie}%</strong>). 
-                Jeśli zremisujesz teraz, w następnej rundzie będziesz pod presją bezwzględnej wygranej!
-            `;
-            return;
-        }
-
-        if (sim.chanceDoubleWin < 40) {
-            banner.className = "recommendation-box rec-danger";
-            banner.innerHTML = `
-                🛑 <strong>POZA ZASIĘGIEM TOP CUTU:</strong> Nawet 2 zwycięstwa z rzędu (komplet 6 punktów) dają tylko <strong>${sim.chanceDoubleWin}%</strong> szans na wejście do Cutu z powodu niskiego dorobku punktowego lub OMWP.
-            `;
-            return;
-        }
-
-        banner.className = "recommendation-box rec-risk";
-        banner.innerHTML = `
-            ⚠️ <strong>WALKA O KAŻDY PUNKT:</strong> 2 remisy dają Ci ${sim.chanceDoubleTie}% szans (rywalowi: ${sim.oppChanceDoubleTie}%). 
-            Gra o wygraną w tym meczu daje ${sim.chanceWin}% szans na Cut.
-        `;
-        return;
-    }
-
-    // matchesLeft === 1 (Decydujący mecz / ostatnia runda)
-    if (sim.chanceTie >= 85 && sim.oppChanceTie >= 85) {
-        banner.className = "recommendation-box rec-safe";
-        banner.innerHTML = `
-            🤝 <strong>OBOPÓLNY ZŁOTY REMIS (PEWNY ID):</strong> To ostatnia runda turnieju! Matematyka jest idealna dla OBU graczy: 
-            Zarówno Ty (<strong>${sim.chanceTie}%</strong>), jak i ${oppName} (<strong>${sim.oppChanceTie}%</strong>) wchodzicie do Top Cutu przy remisie. 
-            <strong>Zaproponuj Intentional Draw (ID) – rywal natychmiast się zgodzi!</strong>
-        `;
-        return;
-    }
-
-    if (sim.chanceTie >= 70 && sim.oppChanceTie < 50) {
-        banner.className = "recommendation-box rec-warning";
-        banner.innerHTML = `
-            ⚠️ <strong>ASYMETRIA STOŁU (RYWAL MOŻE ODRZUCIĆ ID):</strong> W tej rundzie remis daje Ci aż <strong>${sim.chanceTie}%</strong> awansu, 
-            ALE Twój rywal (${oppName}) przy remisie ma zaledwie <strong>${sim.oppChanceTie}%</strong> szans na Top Cut. 
-            <strong>Rywal może odrzucić propozycję ID</strong> i grać o pełną pulę (WIN). Zaproponuj remis, ale bądź przygotowany na grę o zwycięstwo!
-        `;
-        return;
-    }
-
-    if (sim.chanceTie < 50 && sim.oppChanceTie >= 70) {
-        banner.className = "recommendation-box rec-danger";
-        banner.innerHTML = `
-            🛑 <strong>NIE BIERZ REMISU (${sim.chanceTie}%):</strong> Remis wyrzuca Cię z Top Cutu! 
-            ${oppName} ma lepszy tiebreaker i przy remisie to on zgarnia awans (${sim.oppChanceTie}%), a Ty lądujesz pod kreską. 
-            Twoja jedyna droga to gra o zwycięstwo (WIN daje <strong>${sim.chanceWin}%</strong> szans)!
-        `;
-        return;
-    }
-
-    if (sim.chanceTie < 50) {
-        banner.className = "recommendation-box rec-danger";
-        banner.innerHTML = `
-            🛑 <strong>NIEOPŁACALNY REMIS (${sim.chanceTie}%):</strong> Remis zepchnie Cię poniżej progu Cutu przez zwycięzców z innych stołów. 
-            Graj o wygraną (WIN daje <strong>${sim.chanceWin}%</strong> szans).
-        `;
-        return;
-    }
-
-    banner.className = "recommendation-box rec-risk";
-    banner.innerHTML = `
-        ⚠️ <strong>STREFA BUBBLE:</strong> Szansa po remisie wynosi ${sim.chanceTie}% (dla rywala: ${sim.oppChanceTie}%). 
-        Obserwuj sąsiednie stoły – jeśli rywale z innych stołów przegrają swoje mecze, sytuacja może ulec poprawie.
-    `;
 }
 
 // -------------------------------------------------------------
@@ -6509,17 +6027,14 @@ function openOmwpInspector(playerId) {
     if (!tbody) return;
 
     if (history.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" style="padding: 20px; color: #888;">Brak zapisanej historii meczów dla tego gracza w pobranych rundach.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Brak zapisanej historii meczów dla tego gracza w pobranych rundach.</td></tr>`;
         setElText('omwpMaxVal', officialOmwp + "%");
         setElText('omwpMinVal', officialOmwp + "%");
-        setElHtml('omwpInsightBox', `Brak danych o rozegranych rundach. Tiebreaker bazuje na oficjalnym OMWP (${officialOmwp}%) oraz OGW% (${officialOgwp}%) z API.`);
+        setElHtml('omwpInsightBox', `OMW% pochodzi z oficjalnej tabeli.`);
         modal.style.display = 'flex';
         return;
     }
 
-    let floorCount = 0;
-    let boostCount = 0;
-    let dragCount = 0;
     let rowsHtml = "";
 
     let maxMwpSum = 0;
@@ -6547,31 +6062,28 @@ function openOmwpInspector(playerId) {
         const oppMwp = core.matchWinPct(oppPts, oppPlayed);
         const isFloor = oppPlayed === 0 || oppPts / (3 * oppPlayed) < core.MW_FLOOR;
         const liveMatchInfo = isOppStillPlaying
-            ? `<span style="color: #f39c12; font-weight: bold;">⚔️ Stół #${escapeHtml(liveMatch.table_number || '?')} (W grze)</span>`
-            : "Zakończony";
+            ? `gra, stół ${escapeHtml(String(liveMatch.table_number || '?'))}`
+            : "–";
         maxMwpSum += isOppStillPlaying ? core.matchWinPct(oppPts + 3, oppPlayed + 1) : oppMwp;
         minMwpSum += isOppStillPlaying ? core.matchWinPct(oppPts, oppPlayed + 1) : oppMwp;
 
         let impactBadge = "";
         const playerOmwpFloat = (targetPlayer.opponent_match_win_percentage || 0.5);
         if (isFloor) {
-            impactBadge = `<span class="badge-floor">🛡️ Podłoga 33%</span>`;
-            floorCount++;
+            impactBadge = 'liczy się jako 33%';
         } else if (oppMwp > playerOmwpFloat) {
             const diff = ((oppMwp - playerOmwpFloat) * 100).toFixed(1);
-            impactBadge = `<span class="badge-boost">🚀 Podbija (+${diff}%)</span>`;
-            boostCount++;
+            impactBadge = `<span class="ok">podnosi o ${diff}</span>`;
         } else {
             const diff = ((playerOmwpFloat - oppMwp) * 100).toFixed(1);
-            impactBadge = `<span class="badge-drag">📉 Obniża (-${diff}%)</span>`;
-            dragCount++;
+            impactBadge = `<span class="bad">obniża o ${diff}</span>`;
         }
 
         const score = item.myScore != null ? ` (${item.myScore}-${item.oppScore})` : '';
-        let resultBadge = `<span style="color: #aaa;">${escapeHtml(item.outcome)}</span>`;
-        if (item.outcome === "WIN") resultBadge = `<span style="color: #2ecc71; font-weight: bold;">WIN${score}</span>`;
-        if (item.outcome === "LOSS") resultBadge = `<span style="color: #e74c3c; font-weight: bold;">LOSS${score}</span>`;
-        if (item.outcome === "TIE") resultBadge = `<span style="color: #f1c40f; font-weight: bold;">TIE${score}</span>`;
+        let resultBadge = item.outcome === 'BYE' ? 'wolny los' : 'gra';
+        if (item.outcome === "WIN") resultBadge = `<b class="ok">wygrana${score}</b>`;
+        if (item.outcome === "LOSS") resultBadge = `<b class="bad">porażka${score}</b>`;
+        if (item.outcome === "TIE") resultBadge = `<b>remis${score}</b>`;
 
         rowsHtml += `
             <tr>
@@ -6597,15 +6109,9 @@ function openOmwpInspector(playerId) {
     setElText('omwpMaxVal', maxOmwp + "%");
     setElText('omwpMinVal', minOmwp + "%");
 
-    let insightText = complete
-        ? `Gracz rozegrał mecze z <strong>${history.length}</strong> rywalami. `
-        : `⚠️ Serwer nie ma jeszcze wszystkich rund, więc lista rywali jest niepełna (${history.length}), a OMW% to oficjalna wartość z tabeli. `;
-    if (boostCount > 0) insightText += `Aż <strong>${boostCount}</strong> rywali radzi sobie świetnie i ciągnie OMWP w górę (🚀). `;
-    if (floorCount > 0) insightText += `<strong>${floorCount}</strong> rywali jest objętych ochronnym limitem 33% (🛡️), dzięki czemu ich porażki nie obniżają OMWP poniżej 33%. `;
-    if (maxOmwp !== minOmwp) {
-        insightText += `<br/>⚡ <strong>Wpływ trwających meczów:</strong> Część Twoich byłych rywali wciąż gra w tej rundzie! Jeśli wygrają swoje mecze, Twoje OMWP może wzrosnąć nawet do <strong>${maxOmwp}%</strong>.`;
-    }
-    insightText += `<br/>ℹ️ <strong>OGW% (${officialOgwp}%):</strong> Średnia z indywidualnych Game Win % (GW%) Twoich przeciwników. Jeśli Ty i inny gracz macie identyczne punkty, OMW% i GW%, to właśnie wyższy OGW% decyduje o awansie!`;
+    let insightText = complete ? '' : `Nie ma jeszcze wszystkich rund, więc lista rywali jest niepełna (${history.length}), a OMW% to wartość z oficjalnej tabeli. `;
+    if (maxOmwp !== minOmwp) insightText += `Część rywali jeszcze gra. Po tej rundzie OMW% wyniesie od ${minOmwp}% do ${maxOmwp}%. `;
+    insightText += 'Przy równych punktach decyduje OMW%, potem GW%, a na końcu OGW%.';
 
     setElHtml('omwpInsightBox', insightText);
     modal.style.display = 'flex';
@@ -6733,8 +6239,8 @@ function recalculateNextRoundPairingsPredictor(sim, targetPlayer, activeRound, t
     if (!listEl) return;
 
     if (candidates.length === 0) {
-        listEl.innerHTML = `<div style="grid-column: span 2; padding: 15px; color: #888; text-align: center;">Brak dostępnych rywali w systemie Swiss (grano już ze wszystkimi graczami).</div>`;
-        if (summaryEl) summaryEl.innerHTML = `Rozegrano już mecze z każdym uczestnikiem turnieju.`;
+        listEl.innerHTML = `<p class="hint">Grał już ze wszystkimi.</p>`;
+        if (summaryEl) summaryEl.innerHTML = '';
         return;
     }
 
@@ -6747,440 +6253,15 @@ function recalculateNextRoundPairingsPredictor(sim, targetPlayer, activeRound, t
     const topCandidates = candidates.slice(0, gateHeavy ? 5 : 8);
 
     if (summaryEl) {
-        const scenarioLabel = currentPredictorScenario === 'WIN' ? 'WYGRANEJ' : (currentPredictorScenario === 'TIE' ? 'REMISIE' : 'PORAŻCE');
-        summaryEl.innerHTML = `
-            🎯 Przy Twoim wyniku po <strong>${scenarioLabel}</strong> (${targetScenarioPts} pkt), algorytm zidentyfikował 
-            <strong>${candidates.length}</strong> uprawnionych rywali (z którymi jeszcze nie grałeś). Poniżej najbardziej prawdopodobne parowania w Rundzie ${activeRound + 1}:
-        `;
+        summaryEl.textContent = `Najbardziej prawdopodobni rywale w rundzie ${activeRound + 1} przy ${targetScenarioPts} pkt:`;
     }
 
-    listEl.innerHTML = topCandidates.map(c => `
-        <div class="candidate-card clickable-row" onclick="selectPlayerForTie('${escapeJsAttr(c.player.player?.id || c.player.id)}')" title="Kliknij, aby przeanalizować mecz z tym rywalem">
-            <div>
-                <div class="candidate-name">${escapeHtml(c.name)}</div>
-                <div class="candidate-sub">Aktualnie: <strong>${c.pts} pkt</strong> | Bilans: ${escapeHtml(c.record)} | OMWP: ${c.omwp}</div>
-                <div class="candidate-bracket-tag">${escapeHtml(c.bracketTag)}</div>
-            </div>
-            <div class="candidate-prob-badge">
-                ${c.prob}%
-                <div style="font-size: 10px; color: #94a3b8; font-weight: normal;">szans</div>
-            </div>
-        </div>
-    `).join('');
+    listEl.innerHTML = `<ul class="mini-list">${topCandidates.map(c => `<li class="clickable-row" onclick="selectPlayerForTie('${escapeJsAttr(c.player.player?.id || c.player.id)}')"><i>${c.prob}%</i><span><b>${escapeHtml(c.name)}</b></span><em>${c.pts} pkt · OMW ${c.omwp}</em></li>`).join('')}</ul>`;
 }
 
 // -------------------------------------------------------------
 // KALKULATOR ROZKŁADU KOSZYKÓW PUNKTOWYCH (CUT LINE BREAKDOWN)
 // -------------------------------------------------------------
-
-/**
- * Ile stołów musi grać, żeby umówione remisy nie podbiły miękkiego cutu (Top X + remisujący punktami).
- *
- * Liczymy na punktach SPRZED ostatniej rundy: przy progu S każdy stół „S na S”, który weźmie ID,
- * daje dwie osoby na S+1, a rozegrany tylko jedną. Próg zostaje na S, gdy na >= S+1 skończy
- * mniej niż X osób. Pozostałe otwarte stoły („z dołu”) liczymy w najgorszym wariancie, a
- * minTablesBestCase mówi, ile wystarczy, gdy dołożą najmniej osób.
- *
- * options: { activeRound, totalRounds }. Poza ostatnią rundą Swissa wynik nie ma sensu, więc go nie ma.
- */
-function calculateSoftCutIdInflation(liveStandings, pairingsList = [], cutSize = 32, options = {}) {
-    if (!liveStandings || liveStandings.length === 0) return null;
-    const size = Math.max(2, Math.min(256, Number(cutSize) || 32));
-
-    const ptsById = new Map();
-    const nameById = new Map();
-    for (const p of liveStandings) {
-        const id = p?.player?.id ?? p?.id;
-        if (id == null) continue;
-        ptsById.set(String(id), Number(p.livePoints ?? p.match_points ?? 0));
-        nameById.set(String(id), formatStandingsPlayerName(p));
-    }
-    if (ptsById.size < size) return null;
-
-    const threshOf = (map) => [...map.values()].sort((x, y) => y - x)[size - 1];
-    const countGe = (map, min) => {
-        let n = 0;
-        for (const v of map.values()) if (v >= min) n++;
-        return n;
-    };
-    const currentThresh = threshOf(ptsById);
-    const currentInvites = countGe(ptsById, currentThresh);
-    const totalRounds = Number(options.totalRounds) || null;
-    const idle = (reason) => ({
-        cutSize: size,
-        relevant: false,
-        reason,
-        totalRounds,
-        currentThresh,
-        currentInvites,
-        mirrorScore: null,
-        bandPts: null,
-        lockedIdTables: 0,
-        openMirrorTables: 0,
-        playedMirrorTables: 0,
-        mirrorTables: 0,
-        climberTables: 0,
-        maxClimbersToBand: 0,
-        geBandNow: currentInvites,
-        geBandIfAllId: currentInvites,
-        geBandIfAllPlay: currentInvites,
-        minTablesMustPlay: 0,
-        minTablesBestCase: 0,
-        minPeopleMustPlay: 0,
-        minAchievableSoftCut: currentThresh,
-        canReachMinSoftCut: true,
-        projectedThreshIfAllId: currentThresh,
-        projectedThreshIfAllPlay: currentThresh,
-        projectedInvitesIfAllId: currentInvites,
-        projectedInvitesIfAllPlay: currentInvites,
-        roundOver: false,
-        tables: []
-    });
-
-    const activeRound = Number(options.activeRound) || null;
-    if (activeRound && totalRounds && activeRound < totalRounds) return idle('not_last_round');
-    if (activeRound && totalRounds && activeRound > totalRounds) return idle('swiss_over');
-
-    // Mecze rundy + cofnięcie skończonych wyników do punktów sprzed rundy.
-    const prePts = new Map(ptsById);
-    const tables = [];
-    const list = Array.isArray(pairingsList) ? pairingsList : extractPairingsList(pairingsList);
-    for (const match of list) {
-        if (!match) continue;
-        const ids = [1, 2].map((slot) => {
-            const raw = getMatchParticipant(match, slot);
-            const id = raw && typeof raw === 'object' ? (raw.id ?? raw.player?.id ?? null) : raw;
-            return id == null ? null : String(id);
-        });
-        const [k1, k2] = ids;
-        const complete = isMatchComplete(match);
-        const status = String(match.status || match.state || '').toUpperCase();
-        const draw = Boolean(match.match_is_intentional_draw || match.match_is_unintentional_draw || status === 'DRAW');
-        const { score1, score2, winnerId } = getMatchScores(match);
-        const winner = winnerId != null ? String(winnerId) : (score1 > score2 ? k1 : (score2 > score1 ? k2 : null));
-        if (complete) {
-            for (const k of ids) {
-                if (k == null || !ptsById.has(k)) continue;
-                const gained = draw ? 1 : (winner === k ? 3 : 0);
-                prePts.set(k, Math.max(0, ptsById.get(k) - gained));
-            }
-        }
-        if (k1 == null || k2 == null || !ptsById.has(k1) || !ptsById.has(k2)) continue;
-        const state = !complete ? 'open' : (draw ? 'locked_id' : 'played');
-        tables.push({ table: match.table_number ?? match.tableNumber ?? null, state, ids, winner });
-    }
-
-    const pre = (k) => prePts.get(k);
-    const isMirror = (t) => pre(t.ids[0]) === pre(t.ids[1]);
-    const startThresh = threshOf(prePts);
-    // Stół poniżej progu wejściowego nie może go podbić: po ID ma najwyżej tyle, ile próg wynosi już teraz.
-    const scores = [...new Set(tables.filter((t) => isMirror(t) && pre(t.ids[0]) >= startThresh && t.state !== 'played')
-        .map((t) => pre(t.ids[0])))].sort((x, y) => x - y);
-    if (!scores.length) return idle('no_mirrors');
-
-    /** Ile osób z otwartego stołu poza lustrami skończy na >= band: najmniej i najwięcej. */
-    const climbRange = (t, band) => {
-        const [p1, p2] = t.ids.map(pre);
-        const counts = [[3, 0], [0, 3], [1, 1]].map(([g1, g2]) => (p1 + g1 >= band ? 1 : 0) + (p2 + g2 >= band ? 1 : 0));
-        return { min: Math.min(...counts), max: Math.max(...counts) };
-    };
-    const analyse = (score) => {
-        const band = score + 1;
-        const mirrors = tables.filter((t) => isMirror(t) && pre(t.ids[0]) === score);
-        const open = mirrors.filter((t) => t.state === 'open');
-        const locked = mirrors.filter((t) => t.state === 'locked_id');
-        const others = tables.filter((t) => t.state === 'open' && !mirrors.includes(t));
-        const moving = new Set([...open, ...locked, ...others].flatMap((t) => t.ids));
-        let fixed = 0;
-        for (const [k, v] of ptsById) if (!moving.has(k) && v >= band) fixed++;
-        const ranges = others.map((t) => climbRange(t, band));
-        const sum = (key) => ranges.reduce((acc, r) => acc + r[key], 0);
-        const flex = open.length + locked.length;
-        const needed = (climbers) => {
-            const k = Math.max(0, fixed + 2 * flex + climbers - (size - 1));
-            return k <= flex ? k : null;
-        };
-        return { score, band, mirrors, open, locked, others, ranges, fixed, flex, worst: needed(sum('max')), best: needed(sum('min')) };
-    };
-    // Najniższy próg, który da się jeszcze utrzymać; gdy żaden, zostajemy przy pierwszym.
-    const analysed = scores.map(analyse);
-    const pick = analysed.find((x) => x.best != null) || analysed[0];
-    const { score: mirrorScore, band: bandPts, open, locked, others, ranges, flex } = pick;
-    const played = pick.mirrors.length - flex;
-
-    /** Punkty na koniec rundy, gdy z luster S na S zagra playCount stołów, a stoły z dołu dołożą najwięcej osób. */
-    const project = (playCount) => {
-        const m = new Map(ptsById);
-        [...open, ...locked].forEach((t, i) => {
-            const plays = i < playCount;
-            m.set(t.ids[0], mirrorScore + (plays ? 3 : 1));
-            m.set(t.ids[1], mirrorScore + (plays ? 0 : 1));
-        });
-        others.forEach((t, i) => {
-            const [p1, p2] = t.ids.map(pre);
-            const outcomes = [[3, 0], [0, 3], [1, 1]];
-            const best = outcomes.find(([g1, g2]) =>
-                (p1 + g1 >= bandPts ? 1 : 0) + (p2 + g2 >= bandPts ? 1 : 0) === ranges[i].max);
-            m.set(t.ids[0], p1 + best[0]);
-            m.set(t.ids[1], p2 + best[1]);
-        });
-        return m;
-    };
-    const ifAllId = project(0);
-    const ifAllPlay = project(flex);
-    const projectedThreshIfAllId = threshOf(ifAllId);
-    const projectedThreshIfAllPlay = threshOf(ifAllPlay);
-    const minTablesMustPlay = pick.worst;
-    const climbing = others.filter((t, i) => ranges[i].max > t.ids.filter((k) => pre(k) >= bandPts).length);
-
-    return {
-        cutSize: size,
-        relevant: true,
-        reason: 'ok',
-        totalRounds,
-        currentThresh,
-        currentInvites,
-        startThresh,
-        mirrorScore,
-        bandPts,
-        lockedIdTables: locked.length,
-        openMirrorTables: open.length,
-        playedMirrorTables: played,
-        mirrorTables: flex,
-        climberTables: climbing.length,
-        maxClimbersToBand: climbing.reduce((acc, t) => acc + ranges[others.indexOf(t)].max, 0),
-        geBandNow: countGe(ptsById, bandPts),
-        geBandIfAllId: countGe(ifAllId, bandPts),
-        geBandIfAllPlay: countGe(ifAllPlay, bandPts),
-        minTablesMustPlay,
-        minTablesBestCase: pick.best,
-        minPeopleMustPlay: minTablesMustPlay == null ? null : minTablesMustPlay * 2,
-        minAchievableSoftCut: projectedThreshIfAllPlay,
-        canReachMinSoftCut: minTablesMustPlay != null && projectedThreshIfAllPlay < projectedThreshIfAllId,
-        projectedThreshIfAllId,
-        projectedThreshIfAllPlay,
-        projectedInvitesIfAllId: countGe(ifAllId, projectedThreshIfAllId),
-        projectedInvitesIfAllPlay: countGe(ifAllPlay, projectedThreshIfAllPlay),
-        roundOver: tables.every((t) => t.state !== 'open'),
-        tables: pick.mirrors.map((t) => ({
-            table: t.table,
-            state: t.state,
-            players: t.ids.map((k) => nameById.get(k) || `#${k}`)
-        }))
-    };
-}
-
-/**
- * Soft EUC warnings for intentional-draw inflation (Polish UI).
- * Returns [{ id, severity, short, fold? }] — short is always shown unless fold:true.
- *
- * When each fires (MAIN1 Soft EUC only):
- * - mass_id_risk: open bubble mirrors can still all ID and raise soft cut vs play-for-wins.
- * - mass_id_aftermath: mirrors already all/mostly ID'd and soft cut sits above min achievable.
- * - model_blind_spot: open inflation risk — W/L predictive models cannot foresee mass ID (London).
- * - cut_decided_above: some mirrors already ID'd; remaining open tables cannot (or barely can)
- *   reverse the inflated threshold — players may already be "playing into" it.
- * Live pairings/results keep refreshing the panel as matches finish (unchanged).
- */
-function buildSoftCutIdInflationWarnings(info) {
-    if (!info || !info.relevant) return [];
-
-    const must = info.minTablesMustPlay;
-    const open = Number(info.openMirrorTables) || 0;
-    const locked = Number(info.lockedIdTables) || 0;
-    const mirrors = Number(info.mirrorTables) || 0;
-    const band = info.mirrorScore;
-    const high = info.bandPts;
-    const minCut = info.minAchievableSoftCut;
-    const allIdThresh = info.projectedThreshIfAllId;
-    const playThresh = info.projectedThreshIfAllPlay;
-    const inflated = Number.isFinite(allIdThresh) && Number.isFinite(minCut) && allIdThresh > minCut;
-    const warnings = [];
-
-    if (open > 0 && inflated && (must == null || must > 0)) {
-        warnings.push({
-            id: 'mass_id_risk',
-            severity: 'warn',
-            short: `Masowe ID na ${band} (np. wszystkie stoły biorą remis) może podbić soft cut do ${allIdThresh} — wyraźnie wyżej niż przy grze o wygrane (${minCut}).`,
-            fold: false
-        });
-    }
-
-    if (open === 0 && locked > 0 && inflated
-        && Number(info.currentThresh) >= Number(allIdThresh)
-        && Number(info.currentThresh) > Number(minCut)) {
-        warnings.push({
-            id: 'mass_id_aftermath',
-            severity: 'warn',
-            short: `Masowe ID na ${band} już podbiło soft cut do ${info.currentThresh} (przy grze o wygrane byłby ${minCut}).`,
-            fold: false
-        });
-    }
-
-    if (open > 0 && inflated) {
-        warnings.push({
-            id: 'model_blind_spot',
-            severity: 'info',
-            short: `Modele „wszyscy grają o W/L” nie przewidzą, że cały pas ${band} weźmie ID (lekcja London R15). LIVE i tak dogrywa wyniki na bieżąco.`,
-            fold: false
-        });
-    }
-
-    // Locked IDs cannot be undone — only open mirrors can still deliver W/L.
-    if (open > 0 && locked > 0 && (must == null || must > 0)) {
-        const best = info.minTablesBestCase;
-        if (best != null && best <= open && (must == null || must > open)) {
-            warnings.push({
-                id: 'depends_on_climbers',
-                severity: 'warn',
-                short: `Padło już ${locked} ID, a otwartych stołów ${band} na ${band} jest ${open}. Próg ${minCut} zostanie tylko wtedy, gdy zagra ich co najmniej ${best} i stoły z dołu dołożą mało osób.`,
-                fold: false
-            });
-        } else if (must == null || must > open) {
-            warnings.push({
-                id: 'cut_decided_above',
-                severity: 'alert',
-                short: `Wyżej na bubble już padło ${locked} ID — nawet gdy wszystkie ${open} otwarte stoły zagrają, nie złapiecie soft cutu ${minCut}. Gracie już w nadmuchany próg (~${allIdThresh || high}); kolejne ID tylko pogarszają.`,
-                fold: false
-            });
-        } else if (must > 0) {
-            warnings.push({
-                id: 'cut_decided_above',
-                severity: 'warn',
-                short: `Część stołów wyżej już wzięła ID (${locked}/${mirrors}). Decyzja o progu w dużej mierze zapadła powyżej — żeby jeszcze złapać ${minCut}, ≥${must} z pozostałych ${open} musi GRAĆ; kolejne ID pogarszają.`,
-                fold: false
-            });
-        }
-    }
-
-    return warnings;
-}
-
-function formatSoftCutIdInflationWarningsHtml(warnings) {
-    if (!Array.isArray(warnings) || warnings.length === 0) return '';
-    const visible = warnings.filter((w) => w && !w.fold && w.short);
-    const folded = warnings.filter((w) => w && w.fold && w.short);
-    const renderOne = (w) => {
-        const sev = w.severity === 'alert' ? 'alert' : (w.severity === 'info' ? 'info' : 'warn');
-        return `<div class="soft-euc-play-hint__warn soft-euc-play-hint__warn--${sev}" data-soft-euc-warn="${escapeHtml(String(w.id))}">${escapeHtml(w.short)}</div>`;
-    };
-    let html = visible.map(renderOne).join('');
-    if (folded.length) {
-        html += `<details class="copy-fold soft-euc-fold soft-euc-warn-fold"><summary>więcej o ryzyku ID</summary>${folded.map(renderOne).join('')}</details>`;
-    }
-    return html;
-}
-
-function formatSoftCutIdInflationHtml(info, { alwaysShow = false } = {}) {
-    // Empty / waiting state — still visible when soft cut is on, so the tool isn't "buried".
-    if (!info || !info.relevant) {
-        if (!alwaysShow) return '';
-        const idleText = {
-            not_last_round: `Ile stołów musi grać, policzę w ostatniej rundzie Swissa (R${info?.totalRounds}). Wcześniej ID nie decydują jeszcze o progu.`,
-            swiss_over: `Swiss skończony. Soft cut: ${info?.currentThresh} pkt, ${info?.currentInvites} osób.`
-        }[info?.reason] || 'Czekam na lustrzane stoły na bubble.';
-        return `
-            <div id="softEucPlayHintCard" class="soft-euc-play-hint soft-euc-play-hint--idle">
-                <div class="soft-euc-play-hint__eyebrow">Soft EUC</div>
-                <div class="soft-euc-play-hint__title">Minimalny soft cut</div>
-                <div class="soft-euc-play-hint__answer">${escapeHtml(idleText)}</div>
-            </div>
-        `;
-    }
-
-    const must = info.minTablesMustPlay;
-    const people = info.minPeopleMustPlay;
-    const minCut = info.minAchievableSoftCut;
-    const band = info.mirrorScore;
-    const high = info.bandPts;
-    const cut = info.cutSize;
-    const geAllId = info.geBandIfAllId;
-    const warnings = buildSoftCutIdInflationWarnings(info);
-    const warningsHtml = formatSoftCutIdInflationWarningsHtml(warnings);
-    let headline;
-    let riskTone = 'ok';
-    const played = Number(info.playedMirrorTables) || 0;
-    const allMirrors = info.mirrorTables + played;
-    if (info.roundOver) {
-        const held = must === 0;
-        riskTone = held ? 'ok' : 'warn';
-        const result = `Runda skończona: soft cut ${info.currentThresh} pkt, ${info.currentInvites} osób.`;
-        if (held) headline = `${result} Z ${allMirrors} stołów ${band} na ${band} zagrało ${played} i to wystarczyło, żeby nie podbić progu ponad ${band}.`;
-        else if (must == null) headline = `${result} Progu ${band} nie dało się utrzymać, nawet gdyby zagrały wszystkie stoły ${band} na ${band} (${allMirrors}).`;
-        else headline = `${result} Żeby zostało ${band}, musiało grać ≥ ${must + played} z ${allMirrors} stołów ${band} na ${band} (${(must + played) * 2} osób), a zagrało ${played}.`;
-    } else if (info.openMirrorTables === 0 && must !== 0) {
-        headline = `Wszystkie stoły ${band} na ${band} są skończone (ID: ${info.lockedIdTables}, zagrało: ${played}). `
-            + (info.minTablesBestCase === 0
-                ? `Próg ${band} zostanie tylko wtedy, gdy stoły z dołu dołożą mało osób na ≥${high}.`
-                : `Progu ${band} nie da się już utrzymać.`);
-        riskTone = 'warn';
-    } else if (must == null) {
-        headline = `Te ${info.mirrorTables} lustrzane stoły same nie zbiją soft progu — nawet gdyby wszystkie grały, próg zostaje przy ${minCut} pkt (za mało, by zejść poniżej Top ${cut} na ≥${high}).`;
-        riskTone = 'warn';
-    } else if (must === 0) {
-        headline = `Soft próg EUC nie zależy już od tych ID — 0 stołów musi grać. Minimalny soft cut z tych mirorów: ${minCut} pkt.`;
-        riskTone = 'ok';
-    } else {
-        headline = `Żeby złapać najszerszy soft cut (${minCut} pkt): ≥ ${must} stołów (${people} osób) na ${band} pkt musi GRAĆ (W/L, nie ID) — z ${info.mirrorTables} lustrzanych.`
-            + (played ? ` Zagrało już ${played}, to liczba kolejnych.` : '')
-            + (info.minTablesBestCase != null && info.minTablesBestCase < must
-                ? ` Wystarczy ${info.minTablesBestCase}, jeśli stoły z dołu dołożą najmniej osób.` : '');
-        riskTone = 'warn';
-    }
-    if (warnings.some((w) => w.severity === 'alert')) riskTone = 'warn';
-
-    const openBit = info.openMirrorTables > 0
-        ? `<strong>${info.openMirrorTables}</strong> nadal otwarte (LIVE)`
-        : `<strong>0</strong> otwartych`;
-    const lockedBit = `<strong>${info.lockedIdTables}</strong> już wzięło ID`;
-    const climberBit = (info.climberTables > 0 && info.maxClimbersToBand > 0)
-        ? ` W prognozie max wspinaczy z dołu: <strong>+${info.maxClimbersToBand}</strong> na ≥${high} (z ${info.climberTables} stołów poza mirorami) — bez nich „ile musi grać” wyglądałoby zbyt optymistycznie.`
-        : '';
-
-    const minCutStat = must == null
-        ? `${minCut} pkt <span class="soft-euc-play-hint__stat-note">(tych mirorów nie starczy)</span>`
-        : `${minCut} pkt`;
-    const playStat = info.roundOver
-        ? (must == null ? `zagrało ${played} z ${allMirrors}` : `≥ ${must + played} stołów, zagrało ${played}`)
-        : must == null
-        ? `niedostępne z tych ${info.mirrorTables} stołów`
-        : (must === 0
-            ? `0 stołów / 0 osób`
-            : `≥ ${must} stołów / ${people} osób na ${band} pkt`);
-
-    const detailBits = [
-        `Mirory ${band} pkt → pas ≥${high}: ${lockedBit}, ${openBit}.`,
-        `Próg teraz: <strong>${info.currentThresh} pkt</strong> (${info.currentInvites} inv.).`,
-        `Wszystkie ID → <strong>${info.projectedThreshIfAllId}</strong>; wszystkie W/L → <strong>${info.projectedThreshIfAllPlay}</strong>.`,
-        `1 stół W/L = −1 osoba z ≥${high} (nie −2).`
-    ];
-    if (climberBit) detailBits.push(climberBit.trim());
-
-    return `
-        <div id="softEucPlayHintCard" class="soft-euc-play-hint soft-euc-play-hint--${riskTone}">
-            <div class="soft-euc-play-hint__eyebrow">Soft EUC · Top ${cut}</div>
-            <div class="soft-euc-play-hint__title">Minimalny soft cut</div>
-            <div class="soft-euc-play-hint__stats">
-                <div class="soft-euc-play-hint__stat">
-                    <div class="soft-euc-play-hint__stat-label">Min. soft cut</div>
-                    <div class="soft-euc-play-hint__stat-value">${minCutStat}</div>
-                </div>
-                <div class="soft-euc-play-hint__stat">
-                    <div class="soft-euc-play-hint__stat-label">${info.roundOver ? 'Musiało grać' : 'Musi grać'}</div>
-                    <div class="soft-euc-play-hint__stat-value" style="color: ${riskTone === 'warn' ? '#f59e0b' : '#34d399'};">${playStat}</div>
-                </div>
-            </div>
-            <div class="soft-euc-play-hint__answer" style="color: ${riskTone === 'warn' ? '#f59e0b' : '#34d399'};">
-                ${escapeHtml(headline)}
-            </div>
-            ${warningsHtml}
-            <details class="copy-fold soft-euc-fold">
-                <summary>szczegóły</summary>
-                <div class="soft-euc-play-hint__body">${detailBits.join(' ')}</div>
-            </details>
-        </div>
-    `;
-}
 
 function calculateCutLineBreakdown(liveStandings, cutSize = 4, cutRule = 'hard') {
     if (!liveStandings || liveStandings.length === 0) {
@@ -7299,143 +6380,31 @@ function calculateCutLineBreakdown(liveStandings, cutSize = 4, cutRule = 'hard')
     };
 }
 
-function renderCutLineBreakdownPanel(liveStandings, cutSize, cutRule, activeRound, totalRounds, pairingsList = null) {
+/** Koszyki punktowe wokół cutu: ilu graczy ma tyle punktów i ilu z nich dziś wchodzi. */
+function renderCutLineBreakdownPanel(liveStandings, cutSize, cutRule) {
     const panel = document.getElementById('cutBreakdownPanel');
-    const gridEl = document.getElementById('cutBreakdownMetricsGrid');
     const rowEl = document.getElementById('cutBreakdownBracketsRow');
-    const subtitleEl = document.getElementById('breakdownSummarySubtitle');
-    if (!panel || !gridEl || !rowEl) return;
-
-    const bd = calculateCutLineBreakdown(liveStandings, cutSize, cutRule);
-    if (!bd) {
-        panel.style.display = 'none';
-        gridEl.innerHTML = '';
-        rowEl.innerHTML = '';
-        if (subtitleEl) subtitleEl.innerHTML = '';
-        const hintHostEmpty = document.getElementById('softEucPlayHint');
-        if (hintHostEmpty) {
-            hintHostEmpty.style.display = 'none';
-            hintHostEmpty.innerHTML = '';
-        }
-        syncFrontSoftEucHost();
-        renderPrizeGoalsPanel();
-        return;
-    }
-
-    panel.style.display = 'block';
-    setElText('breakdownCutSizeLabel', cutSize);
-
-    if (subtitleEl) {
-        if (cutRule === 'soft') {
-            subtitleEl.innerHTML = `Miękki cut: wszyscy z <strong>≥ ${bd.bubblePts} pkt</strong> dostają soft-slot (obecnie ${bd.lockedAboveCount + bd.totalInBubbleBracket} os.). Hard TB i tak tnie nagrody rzeczowe.`;
-        } else if (bd.missingFromBubbleBracket > 0) {
-            subtitleEl.innerHTML = `W koszyku <strong>${bd.bubblePts} pkt</strong> o ostatnie <strong>${bd.spotsForBubbleBracket}</strong> miejsc walczy <strong>${bd.totalInBubbleBracket}</strong> graczy (odpada ${bd.missingFromBubbleBracket} na tiebreakerach OMW%)`;
-        } else {
-            subtitleEl.innerHTML = `Wszyscy gracze z dorobkiem <strong>>= ${bd.bubblePts} pkt</strong> mieszczą się obecnie w Top ${cutSize}`;
-        }
-    }
-
-    const firstOutHtml = bd.firstOut
-        ? `
-            <div class="metric-val" style="color: #e74c3c; font-size: 14px;">#${bd.firstOut.rank} ${escapeHtml(bd.firstOut.name)}</div>
-            <div class="metric-sub">${bd.firstOut.points} pkt | OMW: <strong>${bd.firstOut.omwp.toFixed(2)}%</strong> ${bd.firstOut.samePointsAsBubble ? `<span style="color:#f39c12;">(-${bd.firstOut.omwpGap.toFixed(2)}% do Cutu)</span>` : ''}</div>
-        `
-        : `<div class="metric-val" style="color: #888;">Brak graczy poza Cut</div><div class="metric-sub">-</div>`;
-
-    const pairings = pairingsList != null
-        ? pairingsList
-        : ((cachedPairings && cachedPairings.length)
-            ? cachedPairings
-            : getActivePairingsList(latestData || {}));
-    // Soft EUC panel always models Continentals soft Top32 on MAIN1, even if Can I Tie goal is hard T8/T16.
-    const softEucMode = shouldShowSoftEucPanel();
-    const softEucCut = softEucMode ? SOFT_EUC_CONTINENTALS_CUT : cutSize;
-    const wantSoftInflation = softEucMode || cutRule === 'soft';
-    const inflation = wantSoftInflation
-        ? calculateSoftCutIdInflation(liveStandings, pairings, softEucCut, { activeRound, totalRounds })
-        : null;
-    const inflationHtml = wantSoftInflation
-        ? formatSoftCutIdInflationHtml(inflation, { alwaysShow: softEucMode })
-        : '';
-
-    const hintHost = document.getElementById('softEucPlayHint');
-    if (hintHost) {
-        // Hidden duplicate source — visible copy lives in #frontSoftEucHost for MAIN1 declutter.
-        // syncFrontSoftEucHost may un-hide this when the front host is missing (e.g. old /tests).
-        hintHost.style.display = 'none';
-        hintHost.setAttribute('hidden', '');
-        hintHost.innerHTML = (softEucMode || cutRule === 'soft') ? inflationHtml : '';
-    }
-    syncFrontSoftEucHost();
+    const gridEl = document.getElementById('cutBreakdownMetricsGrid');
     renderPrizeGoalsPanel();
-
-    // Keep panel title aligned with soft-EUC mental model when soft cut is on.
-    const titlePrefixEl = document.getElementById('cutBreakdownTitlePrefix');
-    if (titlePrefixEl) {
-        titlePrefixEl.textContent = cutRule === 'soft'
-            ? 'Soft EUC — minimalny soft cut + ile musi grać + kreska (Top '
-            : 'Analiza Kreski i Koszyków Punktowych (Top ';
-    }
-
-    gridEl.innerHTML = `
-        <div class="cut-metric-card">
-            <div class="metric-label">🟢 Czysty Awans (Bez OMW%)</div>
-            <div class="metric-val" style="color: #2ecc71;">>= ${bd.safePts} pkt (${bd.lockedAboveCount} os.)</div>
-            <div class="metric-sub">100% graczy powyżej ${bd.bubblePts} pkt jest w Top ${cutSize}</div>
-        </div>
-        <div class="cut-metric-card">
-            <div class="metric-label">🟡 Koszyk na Kresce (${bd.bubblePts} pkt)</div>
-            <div class="metric-val" style="color: #f1c40f;">Wchodzi ${bd.spotsForBubbleBracket} z ${bd.totalInBubbleBracket} (${bd.bubblePassRatePct}%)</div>
-            <div class="metric-sub">${bd.missingFromBubbleBracket > 0 ? `Odpada ${bd.missingFromBubbleBracket} graczy z ${bd.bubblePts} pkt przez OMW%` : `Cały koszyk ${bd.bubblePts} pkt wchodzi do Cutu`}</div>
-        </div>
-        <div class="cut-metric-card clickable-row" onclick="selectPlayerForTie('${escapeJsAttr(bd.gatekeeper.id)}')" title="Kliknij, aby zbadać ostatniego wchodzącego gracza">
-            <div class="metric-label">🔒 Ostatni w Cut (#${bd.gatekeeper.rank} Gatekeeper)</div>
-            <div class="metric-val" style="color: #3498db; font-size: 14px;">#${bd.gatekeeper.rank} ${escapeHtml(bd.gatekeeper.name)}</div>
-            <div class="metric-sub">${bd.gatekeeper.points} pkt | Wymagane OMW: <strong>${bd.gatekeeper.omwp.toFixed(2)}%</strong> (GW: ${bd.gatekeeper.gwp.toFixed(1)}%)</div>
-        </div>
-        <div class="cut-metric-card ${bd.firstOut ? 'clickable-row' : ''}" ${bd.firstOut ? `onclick="selectPlayerForTie('${escapeJsAttr(bd.firstOut.id)}')"` : ''} title="Pierwszy gracz pod kreską">
-            <div class="metric-label">🎯 Pierwszy Poza Cut (Sniper)</div>
-            ${firstOutHtml}
-        </div>
-    `;
-
-    const visibleBrackets = bd.brackets.filter(b => b.points >= Math.max(0, bd.bubblePts - 6));
-    rowEl.innerHTML = visibleBrackets.map(b => {
-        const pillClass = b.status === 'safe' ? 'pill-safe' : (b.status === 'split' ? 'pill-split' : 'pill-out');
-        const statusIcon = b.status === 'safe' ? '🟢' : (b.status === 'split' ? '🟡' : '🔴');
-        return `
-            <div class="bracket-pill ${pillClass}">
-                <div><strong>${statusIcon} ${b.points} pkt:</strong> ${b.inCutCount}/${b.total} w Cut (${b.passRatePct}%)</div>
-                <div style="font-size: 10px; color: #94a3b8;">OMW%: ${b.minOmwp}% – ${b.maxOmwp}%</div>
-            </div>
-        `;
-    }).join('');
+    if (!panel) return;
+    if (gridEl) gridEl.innerHTML = '';
+    const bd = calculateCutLineBreakdown(liveStandings, cutSize, cutRule);
+    panel.style.display = bd ? 'block' : 'none';
+    if (!rowEl) return;
+    if (!bd) { rowEl.innerHTML = ''; return; }
+    const soft = cutRule === 'soft';
+    const rows = bd.brackets.filter((b) => b.points >= bd.bubblePts - 6 && b.points <= bd.bubblePts + 4);
+    rowEl.innerHTML = `<table class="mini-table"><thead><tr><th>Punkty</th><th>Graczy</th><th>Wchodzi</th><th>OMW%</th></tr></thead><tbody>${rows.map((b) => {
+        const inCut = soft && b.points === bd.bubblePts ? b.total : b.inCutCount;
+        return `<tr class="${inCut === b.total ? 'safe' : inCut ? 'bubble' : 'dead'}"><td><strong>${b.points}</strong></td><td>${b.total}</td><td>${inCut}</td><td>${b.minOmwp}–${b.maxOmwp}</td></tr>`;
+    }).join('')}</tbody></table>
+    ${!soft && bd.missingFromBubbleBracket > 0 ? `<p class="hint">Z ${bd.bubblePts} pkt wchodzi ${bd.spotsForBubbleBracket} z ${bd.totalInBubbleBracket}. Ostatni w cucie: ${escapeHtml(bd.gatekeeper.name)}, OMW ${bd.gatekeeper.omwp.toFixed(1)}%.</p>` : ''}`;
 }
 
 // -------------------------------------------------------------
 // SYMULATOR DRABINKI TOP CUT (BRACKET TREE & PLAY/DRAW PREDICTOR)
 // -------------------------------------------------------------
 
-let bracketDisplayMode = 'projected'; // 'projected' | 'strict'
-let playerPathScenarioMode = 'CURRENT'; // 'CURRENT' | 'WIN' | 'TIE'
-
-function setBracketDisplayMode(mode) {
-    bracketDisplayMode = mode === 'strict' ? 'strict' : 'projected';
-    const projBtn = document.getElementById('bracketModeProjectedBtn');
-    const strictBtn = document.getElementById('bracketModeStrictBtn');
-    if (projBtn) projBtn.classList.toggle('active', bracketDisplayMode === 'projected');
-    if (strictBtn) strictBtn.classList.toggle('active', bracketDisplayMode === 'strict');
-    if (!bracketDrawnOnDemand) return;
-    const size = getSelectedBracketDrawSize();
-    renderTopCutBracketPanel(cachedLiveStandings, size, { onDemand: true, requestedSize: size });
-}
-
-function setPlayerPathScenarioMode(mode) {
-    playerPathScenarioMode = mode || 'CURRENT';
-    if (currentSelectedPlayerId) {
-        recalculateTieForSelectedPlayer();
-    }
-}
 
 function getBracketSeedOrder(cutSize = 8) {
     let n = 2;
@@ -7460,7 +6429,7 @@ function getBracketStageLabel(stageSize) {
     if (stageSize === 16) return '1/8 Finału (Top 16)';
     if (stageSize === 8) return 'Ćwierćfinał (Top 8)';
     if (stageSize === 4) return 'Półfinał (Top 4)';
-    if (stageSize === 2) return '🏆 Wielki Finał';
+    if (stageSize === 2) return 'Finał';
     return `Top ${stageSize}`;
 }
 
@@ -8144,227 +7113,30 @@ function analyzePlayerTopCutSeeding(targetPlayer, myOpponent, isCurrentMatchFini
     };
 }
 
-function renderPlayerBracketPathHtml(pathData, scenarioTitle = '') {
-    if (!pathData || !pathData.stages || pathData.stages.length === 0) return '';
-
-    const stagesHtml = pathData.stages.map((st, idx) => {
-        const isFinal = st.stageSize === 2;
-        let cardClass = 'path-stage-card';
-        if (st.stageStatus === 'WON') cardClass += ' stage-won';
-        else if (st.stageStatus === 'LOST' || st.stageStatus === 'ELIMINATED_EARLIER') cardClass += ' stage-lost';
-        else if (isFinal) cardClass += ' stage-final';
-
-        let statusBadge = '';
-        if (st.stageStatus === 'WON') {
-            const scoreTxt = (st.myScore !== null && st.oppScore !== null) ? ` (${st.myScore}:${st.oppScore})` : '';
-            statusBadge = `<span style="color:#2ecc71; font-weight:800;">✅ WYGRANA${scoreTxt}</span>`;
-        } else if (st.stageStatus === 'LOST') {
-            const scoreTxt = (st.myScore !== null && st.oppScore !== null) ? ` (${st.myScore}:${st.oppScore})` : '';
-            statusBadge = `<span style="color:#e74c3c; font-weight:800;">❌ PORAŻKA${scoreTxt}</span>`;
-        } else if (st.stageStatus === 'ELIMINATED_EARLIER') {
-            statusBadge = `<span style="color:#64748b;">Poza grą</span>`;
-        } else if (st.stageStatus === 'IN_PROGRESS') {
-            statusBadge = `<span style="color:#f39c12; font-weight:800;">⏳ W GRZE</span>`;
-        } else if (st.confirmedOpponent) {
-            statusBadge = `<span style="color:#38bdf8;">⚔️ Mecz #${st.matchNumber}</span>`;
-        } else {
-            statusBadge = `<span style="color:#94a3b8;">🔮 Projekcja</span>`;
-        }
-
-        const renderRolePill = (role) => role === 'PLAY'
-            ? `<span class="play-draw-pill pill-play" title="Twój seed (#${pathData.player.seed}) jest wyższy od rywala — zaczynasz mecz (PLAY)">🟢 PLAY</span>`
-            : `<span class="play-draw-pill pill-draw" title="Rywal ma wyższy seed po Swiss — zaczynasz jako drugi (DRAW)">🟡 DRAW</span>`;
-
-        let oppsContent = '';
-        if (st.confirmedOpponent) {
-            const op = st.confirmedOpponent;
-            oppsContent = `
-                <div style="font-size: 11px; color: #94a3b8; margin-bottom: 2px;">Bezpośredni przeciwnik:</div>
-                <div class="path-opp-item fav-opp" onclick="selectPlayerForTie('${escapeJsAttr(op.id)}')">
-                    <div>
-                        <span class="bracket-seed-badge">#${op.seed}</span>
-                        <strong style="color:#fff;">${escapeHtml(op.name)}</strong>
-                        <div style="font-size: 10.5px; color: #94a3b8; margin-top: 2px;">${op.points} pkt • OMW: ${op.omwp}%</div>
-                    </div>
-                    ${renderRolePill(op.myRole)}
-                </div>
-            `;
-        } else {
-            const topOpps = st.potentialOpponents.slice(0, 4);
-            const extraCount = Math.max(0, st.potentialOpponents.length - topOpps.length);
-            oppsContent = `
-                <div style="font-size: 11px; color: #94a3b8; margin-bottom: 2px;">
-                    Potencjalni rywale z sąsiedniej gałęzi (${st.potentialOpponents.length}):
-                </div>
-                ${topOpps.map((op, opIdx) => `
-                    <div class="path-opp-item ${opIdx === 0 ? 'fav-opp' : ''}" onclick="selectPlayerForTie('${escapeJsAttr(op.id)}')">
-                        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                            <span class="bracket-seed-badge">#${op.seed}</span>
-                            <span style="${opIdx === 0 ? 'font-weight:700; color:#fff;' : 'color:#cbd5e1;'}">${escapeHtml(op.name)}</span>
-                            ${opIdx === 0 ? `<span style="font-size:10px; color:#f1c40f; margin-left:3px;" title="Najwyższy seed w przeciwnej gałęzi">★ Faworyt</span>` : ''}
-                        </div>
-                        ${renderRolePill(op.myRole)}
-                    </div>
-                `).join('')}
-                ${extraCount > 0 ? `<div style="font-size: 10.5px; color: #64748b; text-align: right;">+ ${extraCount} innych niższych seedów (wszystkie 🟢 PLAY lub wg seedu)</div>` : ''}
-            `;
-        }
-
-        return `
-            <div class="${cardClass}">
-                <div class="path-stage-header">
-                    <span>${idx + 1}. ${escapeHtml(st.stageLabel)}</span>
-                    ${statusBadge}
-                </div>
-                ${oppsContent}
-            </div>
-        `;
-    }).join('');
-
-    return `
-        <div class="player-bracket-path-box">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                <div style="font-size: 13px; font-weight: 800; color: #f8fafc;">
-                    🗺️ Ścieżka w Drabince Pucharowej: <span style="color: #f1c40f;">Seed #${pathData.player.seed} ${escapeHtml(pathData.player.name)}</span>
-                    ${scenarioTitle ? `<span style="font-size: 11px; color: #38bdf8; margin-left: 6px;">(${escapeHtml(scenarioTitle)})</span>` : ''}
-                </div>
-                <div style="font-size: 11px; color: #94a3b8;">
-                    Kliknij dowolnego rywala, aby przeanalizować jego profil
-                </div>
-            </div>
-            <div class="player-bracket-path-grid">
-                ${stagesHtml}
-            </div>
-        </div>
-    `;
-}
-
 function renderPlayDrawSeedingPanel(targetPlayer, myOpponent, isCurrentMatchFinished, liveStandings, cutSize) {
     const panel = document.getElementById('playDrawSeedingPanel');
-    const badgeEl = document.getElementById('playDrawCurrentBadge');
     const bodyEl = document.getElementById('playDrawSeedingBody');
-    if (!panel || !badgeEl || !bodyEl) return;
-
-    // MAIN1: soft Top32 = EUC; seeding / drabinka = hard Top 8.
-    cutSize = resolveTopCutBracketSize(cutSize);
-    const analysis = analyzePlayerTopCutSeeding(targetPlayer, myOpponent, isCurrentMatchFinished, liveStandings, cutSize);
-    if (!analysis) {
+    if (!panel || !bodyEl) return;
+    // DLC: zaproszenia to top 32 + remisy, ale drabinkę gra top 8.
+    const size = resolveTopCutBracketSize(cutSize);
+    const analysis = size && !detectTopCutActiveFlag() ? analyzePlayerTopCutSeeding(targetPlayer, myOpponent, isCurrentMatchFinished, liveStandings, size) : null;
+    const { WIN, TIE, LOSS } = analysis?.scenarios || {};
+    if (!analysis || !(analysis.current.inCut || WIN.inCut || TIE.inCut)) {
         panel.style.display = 'none';
         return;
     }
-
     panel.style.display = 'block';
-    const targetId = String(targetPlayer.player?.id || targetPlayer.id);
-    const roundsMatches = latestData?.roundsMatches || null;
-
-    // Sprawdzamy, czy gracz już uczestniczy w rzeczywistej fazie Top Cut
-    const realBracketTree = buildFullTopCutBracketTree(liveStandings, cutSize, roundsMatches, cachedStandingsMap);
-    const realPlayerPath = getPlayerBracketPath(targetId, realBracketTree);
-
-    const cur = analysis.current;
-    const effectiveSeed = realPlayerPath ? realPlayerPath.player.seed : cur.seed;
-    const effectiveInCut = Boolean(realPlayerPath || cur.inCut);
-    const effectiveHasPlayDrawR1 = effectiveInCut && effectiveSeed <= analysis.topHalfCutoff;
-
-    badgeEl.style.background = '';
-    badgeEl.style.color = '';
-    badgeEl.style.border = '';
-
-    if (effectiveInCut) {
-        if (effectiveHasPlayDrawR1) {
-            badgeEl.className = 'play-draw-pill pill-play';
-            badgeEl.innerText = `SEED #${effectiveSeed} — PRZYWILEJ PLAY 🟢`;
-        } else {
-            badgeEl.className = 'play-draw-pill pill-draw';
-            badgeEl.innerText = `SEED #${effectiveSeed} — NA DRAW 🟡`;
-        }
-    } else {
-        badgeEl.className = 'play-draw-pill';
-        badgeEl.style.background = 'rgba(231, 76, 60, 0.2)';
-        badgeEl.style.color = '#e74c3c';
-        badgeEl.style.border = '1px solid #e74c3c';
-        badgeEl.innerText = `SEED #${cur.seed} (POZA TOP ${analysis.bracketSize})`;
-    }
-
-    const formatScen = (label, sc, color) => {
-        if (!sc.inCut) {
-            return `<div>• <strong>${label} (${sc.points} pkt):</strong> Miejsce <strong>#${sc.seed}</strong> — <span style="color:#e74c3c;">Poza Top ${analysis.bracketSize}</span></div>`;
-        }
-        const pdBadge = sc.hasPlayDrawR1
-            ? `<span style="color:#2ecc71; font-weight:bold;">🟢 ZACZYNASZ (PLAY w R1${sc.hasPlayDrawR2 ? ' i R2' : ''})</span>`
-            : `<span style="color:#f1c40f; font-weight:bold;">🟡 DRUGI GRACZ (DRAW w R1)</span>`;
-        return `<div>• <strong style="color:${color};">${label} (${sc.points} pkt):</strong> Seed <strong>#${sc.seed}</strong> (${pdBadge}) — mecz w R1 Top Cut vs <strong>#${sc.r1OpponentSeed} ${escapeHtml(sc.r1OpponentName || '')}</strong></div>`;
-    };
-
-    let tacticalTip = '';
-    const { WIN, TIE } = analysis.scenarios;
-    if (!isCurrentMatchFinished && !realBracketTree.isTopCutActive && TIE.inCut && WIN.inCut) {
-        if (!TIE.hasPlayDrawR1 && WIN.hasPlayDrawR1) {
-            tacticalTip = `<div style="margin-top: 8px; padding: 8px 10px; background: rgba(241, 196, 15, 0.12); border-left: 3px solid #f1c40f; border-radius: 4px; color: #fde68a;">
-                💡 <strong>Dylemat Play/Draw (Top Half Seeding):</strong> Remis (ID) daje Ci miejsce w Top Cut (#${TIE.seed}), ale spadniesz do dolnej połowy drabinki (będziesz na <strong>DRAW</strong> w R1!). Wygrana daje Ci <strong>Seed #${WIN.seed}</strong> (Top ${analysis.topHalfCutoff}) i przywilej rozpoczynania gry (<strong>PLAY</strong>)!
-            </div>`;
-        } else if (TIE.hasPlayDrawR1) {
-            tacticalTip = `<div style="margin-top: 8px; padding: 8px 10px; background: rgba(46, 204, 113, 0.12); border-left: 3px solid #2ecc71; border-radius: 4px; color: #bbf7d0;">
-                ✅ <strong>Komfortowy ID z Play/Draw:</strong> Nawet po wzięciu remisu (ID) utrzymasz Seed <strong>#${TIE.seed}</strong> w górnej połowie (Top ${analysis.topHalfCutoff}) i zachowasz przywilej <strong>PLAY</strong> w 1. rundzie Top Cutu!
-            </div>`;
-        }
-    }
-
-    // Budujemy pełną ścieżkę matchupów w drabince Top Cut dla wybranego gracza
-    let bracketPathSectionHtml = '';
-    if (realBracketTree.isTopCutActive && realPlayerPath) {
-        bracketPathSectionHtml = renderPlayerBracketPathHtml(realPlayerPath, 'Faza pucharowa Top Cut');
-    } else {
-        // Jeśli mecz w Swiss jeszcze trwa, pozwalamy przełączać podgląd ścieżki w drabince pomiędzy Aktualnym Seedem / Po WIN / Po ID
-        const availableModes = [];
-        if (cur.inCut) availableModes.push({ key: 'CURRENT', label: `Aktualnie (Seed #${cur.seed})`, sc: cur });
-        if (!isCurrentMatchFinished && WIN.inCut) availableModes.push({ key: 'WIN', label: `Po WYGRANEJ (Seed #${WIN.seed})`, sc: WIN });
-        if (!isCurrentMatchFinished && TIE.inCut) availableModes.push({ key: 'TIE', label: `Po REMISIE / ID (Seed #${TIE.seed})`, sc: TIE });
-
-        if (availableModes.length > 0) {
-            const activeModeObj = availableModes.find(m => m.key === playerPathScenarioMode) || availableModes[0];
-            const simTree = buildFullTopCutBracketTree(activeModeObj.sc.simulatedBoard, cutSize, null, cachedStandingsMap);
-            const simPath = getPlayerBracketPath(targetId, simTree);
-
-            const modeButtonsHtml = availableModes.length > 1 ? `
-                <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
-                    ${availableModes.map(m => `
-                        <button type="button" class="bracket-mode-btn ${m.key === activeModeObj.key ? 'active' : ''}" onclick="setPlayerPathScenarioMode('${m.key}')">
-                            ${escapeHtml(m.label)}
-                        </button>
-                    `).join('')}
-                </div>
-            ` : '';
-
-            bracketPathSectionHtml = modeButtonsHtml + renderPlayerBracketPathHtml(simPath, activeModeObj.label);
-        }
-    }
-
-    const swissScenariosSummary = realBracketTree.isTopCutActive ? `
-        <div style="margin-bottom: 6px; color: #fde68a;">
-            ⚡ Turniej znajduje się w <strong>fazie pucharowej (Top ${realBracketTree.bracketSize})</strong>. Rozstawienie po rundach Swiss oraz przywilej <strong>PLAY / DRAW</strong> obowiązują przez całą drabinkę!
-        </div>
-    ` : `
-        <div style="margin-bottom: 6px;">
-            W fazie pucharowej Lorcany wyższy seed po fazie Swiss (w R1 miejsca <strong>#1 – #${analysis.topHalfCutoff}</strong>) zawsze wybiera kto zaczyna mecz (<strong>🟢 PLAY</strong>), a niższy seed jest na <strong>🟡 DRAW</strong>.
-        </div>
-        ${formatScen('Po WYGRANEJ (WIN)', analysis.scenarios.WIN, '#2ecc71')}
-        ${formatScen('Po REMISIE (ID)', analysis.scenarios.TIE, '#f1c40f')}
-        ${formatScen('Po PORAŻCE (LOSS)', analysis.scenarios.LOSS, '#e74c3c')}
-        ${tacticalTip}
-    `;
-
-    bodyEl.innerHTML = `
-        ${swissScenariosSummary}
-        ${bracketPathSectionHtml}
-    `;
+    const row = (label, sc) => `<tr class="${sc.inCut ? '' : 'dead'}"><td>${label}</td><td><strong>${sc.seed}.</strong></td><td>${!sc.inCut ? `poza top ${analysis.bracketSize}` : `${sc.hasPlayDrawR1 ? 'wybiera, kto zaczyna' : 'wybiera rywal'}, vs ${escapeHtml(sc.r1OpponentName || '?')} (${sc.r1OpponentSeed}.)`}</td></tr>`;
+    const rows = isCurrentMatchFinished ? [row('Teraz', analysis.current)] : [row('Wygrana', WIN), row('Remis', TIE), row('Porażka', LOSS)];
+    const tip = !isCurrentMatchFinished && TIE.inCut && WIN.inCut && WIN.hasPlayDrawR1 && !TIE.hasPlayDrawR1
+        ? '<p class="hint">Remis wystarcza do top cutu, ale dopiero wygrana daje wybór, kto zaczyna pierwszy mecz.</p>' : '';
+    bodyEl.innerHTML = `<table class="mini-table"><thead><tr><th>Wynik</th><th>Miejsce</th><th>Pierwszy mecz top ${analysis.bracketSize}</th></tr></thead><tbody>${rows.join('')}</tbody></table>${tip}<p class="hint">Przy obecnej tabeli, bez wyników innych stołów.</p>`;
 }
 
 function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
     const panel = document.getElementById('topCutBracketPanel');
     const gridEl = document.getElementById('topCutBracketGrid');
     const statusTextEl = document.getElementById('bracketPhaseStatusText');
-    const selectedBannerEl = document.getElementById('bracketSelectedPlayerBanner');
     if (!panel || !gridEl) return;
 
     const onDemand = Boolean(opts && opts.onDemand);
@@ -8376,7 +7148,7 @@ function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
     if (!liveStandings || liveStandings.length === 0) {
         hideTopCutBracketTree();
         if (statusTextEl) {
-            statusTextEl.textContent = 'Brak tabeli LIVE — najpierw odśwież turniej, potem narysuj drabinkę.';
+            statusTextEl.textContent = 'Brak tabeli. Odśwież turniej i narysuj drabinkę jeszcze raz.';
         }
         return;
     }
@@ -8393,7 +7165,7 @@ function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
     if (!bracketCutSize || bracketCutSize < 2) {
         hideTopCutBracketTree();
         if (statusTextEl) {
-            statusTextEl.textContent = 'Ten tryb nie ma fazy pucharowej (MAIN2: hard Top 8 = ranking po Swiss + TB).';
+            statusTextEl.textContent = 'Ten tryb nie ma fazy pucharowej: liczy się miejsce po swissie.';
         }
         return;
     }
@@ -8408,214 +7180,27 @@ function renderTopCutBracketPanel(liveStandings, cutSize, opts = {}) {
     panel.style.display = 'block';
     setElText('bracketSizeTitle', tree.bracketSize);
 
+    const swissDone = (latestData?.standingsRound || 0) >= getSwissRoundsForTopCut(latestData);
     if (statusTextEl) {
-        if (tree.isTopCutActive) {
-            statusTextEl.innerHTML = `🔥 <strong>Trwa / zakończono fazę pucharową Top ${tree.bracketSize}</strong> (od Rundy ${tree.firstElimRoundNum}). Drzewko pokazuje rzeczywiste wyniki meczów oraz przywilej <strong>🟢 PLAY / 🟡 DRAW</strong> wg oryginalnego Seedu po Swiss!`;
-        } else if (tree.actualTournamentCutSize && tree.actualTournamentCutSize !== tree.bracketSize) {
-            statusTextEl.innerHTML = `ℹ️ Ten turniej miał fazę pucharową <strong>Top ${tree.actualTournamentCutSize}</strong> (wybrano widok Top ${tree.bracketSize}). Przełącz próg odcięcia na <strong>Top ${tree.actualTournamentCutSize}</strong>, aby zobaczyć pełne wyniki od 1. rundy pucharowej!`;
-        } else {
-            statusTextEl.innerHTML = `Oficjalne drzewko pucharowe (od 1. rundy Top ${tree.bracketSize} aż do Finału) na podstawie tabeli LIVE. W każdej rundzie wyższy seed po fazie Swiss ma przywilej <strong>🟢 PLAY</strong>!`;
-        }
+        statusTextEl.textContent = tree.isTopCutActive ? 'Wyniki z Play Hub. Liczba przy nicku to miejsce po swissie, wyższe miejsce wybiera, kto zaczyna.'
+            : tree.actualTournamentCutSize && tree.actualTournamentCutSize !== tree.bracketSize ? `Ten turniej gra top ${tree.actualTournamentCutSize}. Pary top ${tree.bracketSize} są tylko z tabeli.`
+                : swissDone ? 'Pary według tabeli po ostatniej rundzie swiss.'
+                    : 'Gdyby top cut był teraz. Pary zmienią się z każdym wynikiem.';
     }
 
-    // Jeśli wybrany jest gracz, sprawdzamy jego ścieżkę w tej drabince i podświetlamy wszystkie jego mecze
-    const selectedPath = currentSelectedPlayerId ? getPlayerBracketPath(currentSelectedPlayerId, tree) : null;
-    const selectedStageMatchKeys = new Set();
-    if (selectedPath) {
-        selectedPath.stages.forEach(st => {
-            selectedStageMatchKeys.add(`${st.stageIndex}_${st.matchIndex}`);
-        });
-    }
-
-    if (selectedBannerEl) {
-        if (selectedPath) {
-            const pathSummaryParts = selectedPath.stages.map(st => {
-                const isPredictedOpp = !st.confirmedOpponent && Boolean(st.projectedOpponent);
-                const opp = st.confirmedOpponent || st.projectedOpponent;
-                const roleIcon = opp ? (opp.myRole === 'PLAY' ? '🟢 PLAY' : '🟡 DRAW') : '';
-                const predBadge = isPredictedOpp
-                    ? ` <span class="bracket-pred-badge" title="Przeciwnik spekulacyjny (projekcja awansu)">pred.</span>`
-                    : '';
-                const oppText = opp
-                    ? `<span style="${isPredictedOpp ? 'color:#94a3b8; opacity:0.85;' : ''}">#${opp.seed} ${escapeHtml(opp.name)}${predBadge} (${roleIcon})</span>`
-                    : 'TBD';
-                return `<span style="white-space:nowrap;"><strong>${escapeHtml(st.stageLabel)}:</strong> vs ${oppText}</span>`;
-            });
-            selectedBannerEl.style.display = 'block';
-            selectedBannerEl.innerHTML = `
-                <div style="background: rgba(52, 152, 219, 0.14); border: 1px solid #3498db; border-left: 4px solid #f1c40f; border-radius: 6px; padding: 8px 12px; font-size: 12px; color: #e2e8f0;">
-                    <div style="font-weight: 800; color: #fff; margin-bottom: 4px;">
-                        🎯 Podświetlona ścieżka w drabince: <span style="color:#f1c40f;">Seed #${selectedPath.player.seed} ${escapeHtml(selectedPath.player.name)}</span>
-                    </div>
-                    <div style="display: flex; flex-wrap: wrap; gap: 6px 14px; color: #cbd5e1; font-size: 11.5px;">
-                        ${pathSummaryParts.join(' <span style="color:#64748b;">➔</span> ')}
-                    </div>
-                </div>
-            `;
-        } else {
-            selectedBannerEl.style.display = 'none';
-            selectedBannerEl.innerHTML = '';
-        }
-    }
-
-    // Jeśli włączony filtr Tylko Polacy, sprawdzamy czy w drabince jest chociaż jeden Polak
-    if (filterOnlyPoles) {
-        const anyPoleInCut = tree.rounds[0].matches.some(m =>
-            (m.slotA && isPolishPlayer(m.slotA.raw, cachedStandingsMap)) ||
-            (m.slotB && isPolishPlayer(m.slotB.raw, cachedStandingsMap))
-        );
-        if (!anyPoleInCut) {
-            gridEl.innerHTML = `<div style="padding: 18px; color: #888; text-align: center;">Brak polskich graczy w prognozowanej drabince Top ${tree.bracketSize}.</div>`;
-            return;
-        }
-    }
-
-    const renderSlotRow = (slotPlayer, feeder, side, match) => {
-        const showProjected = bracketDisplayMode === 'projected';
-        const isConfirmed = Boolean(slotPlayer && slotPlayer.isConfirmed);
-        const isPredicted = Boolean(slotPlayer) && !isConfirmed;
-        const displayPlayer = (isConfirmed || showProjected) ? slotPlayer : null;
-
-        const isWinner = match.isCompleted && match.winnerSlot === side;
-        const isEliminated = match.isCompleted && match.winnerSlot && match.winnerSlot !== side;
-        const isSelectedPlayer = displayPlayer && currentSelectedPlayerId && String(displayPlayer.id) === String(currentSelectedPlayerId);
-
-        const hasPlayDraw = match.playDrawSlot === side;
-        const rowSeedClass = hasPlayDraw ? 'bracket-high-seed' : 'bracket-low-seed';
-        const winnerClass = isWinner ? 'bracket-winner-row' : (isEliminated ? 'bracket-eliminated-row' : '');
-        const selectedRowClass = isSelectedPlayer ? 'bracket-selected-player-row' : '';
-        const predictedRowClass = (isPredicted && displayPlayer) ? 'bracket-predicted-row' : '';
-
-        if (!displayPlayer) {
-            const feederSeeds = feeder ? feeder.contenders.slice(0, 2).map(c => `#${c.seed}`).join(' / ') : 'TBD';
-            const feederLabel = feeder ? `Zwycięzca M#${feeder.matchNumber} (${feederSeeds})` : 'TBD';
-            return `
-                <div class="bracket-player-row ${rowSeedClass} bracket-predicted-row" style="cursor: default;">
-                    <div style="color: #94a3b8; font-style: italic; font-size: 11.5px;">
-                        ${escapeHtml(feederLabel)}
-                        <span class="bracket-pred-badge" title="Miejsce w drabince jeszcze nie potwierdzone">pred.</span>
-                    </div>
-                    <span class="play-draw-pill ${hasPlayDraw ? 'pill-play' : 'pill-draw'}">${hasPlayDraw ? '🟢 PLAY' : '🟡 DRAW'}</span>
-                </div>
-            `;
-        }
-
-        const scoreVal = side === 'A' ? match.scoreA : match.scoreB;
-        const scoreBadge = (match.isCompleted && scoreVal !== null)
-            ? `<span class="bracket-score-pill ${isWinner ? 'win' : ''}">${scoreVal}</span>`
-            : '';
-
-        const predBadge = isPredicted
-            ? `<span class="bracket-pred-badge" title="Projekcja awansu (wyższy seed) — nie potwierdzony wynik">pred.</span>`
-            : '';
-
-        const swissMeta = match.stageIndex === 0
-            ? `<span style="font-size: 10.5px; color: #94a3b8; margin-left: 3px;">(${displayPlayer.points}p, ${displayPlayer.omwp}%)</span>`
-            : '';
-
-        return `
-            <div class="bracket-player-row ${rowSeedClass} ${winnerClass} ${selectedRowClass} ${predictedRowClass}" onclick="selectPlayerForTie('${escapeJsAttr(displayPlayer.id)}')"${isPredicted ? ' title="Projekcja — możliwy awans, nie wynik"' : ''}>
-                <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
-                    <span class="bracket-seed-badge">#${displayPlayer.seed}</span>
-                    <span>${escapeHtml(displayPlayer.name)}</span>
-                    ${swissMeta}${predBadge}
-                </div>
-                <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
-                    <span class="play-draw-pill ${hasPlayDraw ? 'pill-play' : 'pill-draw'}" title="${hasPlayDraw ? 'Wyższy seed po Swiss — wybiera PLAY/DRAW' : 'Niższy seed po Swiss — na DRAW'}">
-                        ${hasPlayDraw ? '🟢 PLAY' : '🟡 DRAW'}
-                    </span>
-                    ${scoreBadge}
-                </div>
-            </div>
-        `;
+    const side = (p, m, key) => {
+        if (!p || !p.isConfirmed) return '<div class="br-p br-p--empty">czeka</div>';
+        const won = m.isCompleted && m.winnerSlot === key;
+        const lost = m.isCompleted && m.winnerSlot && !won;
+        const score = m.isCompleted ? (key === 'A' ? m.scoreA : m.scoreB) : null;
+        const me = currentSelectedPlayerId != null && String(p.id) === String(currentSelectedPlayerId);
+        return `<div class="br-p ${won ? 'won' : lost ? 'lost' : ''} ${me ? 'is-me' : ''}" onclick="selectPlayerForTie('${escapeJsAttr(p.id)}')" title="${escapeHtml(p.name)}">
+            <i>${p.seed}</i>${renderInkBadgesHtml(getPlayerInks({ player: { id: p.id } }, { playerId: p.id, eventId: latestData?.eventId }))}<span>${escapeHtml(p.name)}</span>${score != null ? `<b>${score}</b>` : ''}</div>`;
     };
-
-    const columnsHtml = tree.rounds.map(rObj => {
-        const completedInStage = rObj.matches.filter(m => m.isCompleted).length;
-        const roundSubText = completedInStage > 0
-            ? `${completedInStage}/${rObj.matches.length} zakończone`
-            : (rObj.realRoundNum ? `Runda ${rObj.realRoundNum}` : `${rObj.matches.length} ${rObj.matches.length === 1 ? 'mecz' : 'mecze/ów'}`);
-
-        const matchesHtml = rObj.matches.map(m => {
-            const isSelectedPathMatch = selectedStageMatchKeys.has(`${m.stageIndex}_${m.matchIndex}`);
-            const hasPredictedSlot = Boolean(
-                (m.slotA && !m.slotA.isConfirmed) ||
-                (m.slotB && !m.slotB.isConfirmed)
-            );
-            const isPredictedMatch = !m.isCompleted && !m.isInProgress && (m.stageIndex > 0 || hasPredictedSlot);
-            let matchStatusTag = '';
-            if (m.isCompleted) {
-                matchStatusTag = `<span style="color:#2ecc71;">✅ Zakończony</span>`;
-            } else if (m.isInProgress && tree.isTopCutActive) {
-                matchStatusTag = `<span style="color:#f39c12;">⏳ Stół #${escapeHtml(m.tableNumber)}</span>`;
-            } else if (isPredictedMatch) {
-                matchStatusTag = `<span class="bracket-pred-badge" title="Spekulacyjna para / awans wg seedu">pred.</span>`;
-            } else if (m.stageIndex === 0) {
-                matchStatusTag = `<span>Ćwiartka ${m.quadrantNum} • #${m.highSeed} vs #${m.lowSeed}</span>`;
-            } else {
-                matchStatusTag = `<span>M#${m.feederA.matchNumber} vs M#${m.feederB.matchNumber}</span>`;
-            }
-
-            return `
-                <div class="bracket-match-card ${isSelectedPathMatch ? 'selected-in-bracket' : ''} ${isPredictedMatch ? 'predicted-match' : ''}">
-                    <div class="bracket-match-header">
-                        <span>Mecz #${m.matchNumber} ${m.stageIndex === 0 ? `(Stół #${escapeHtml(m.tableNumber)})` : ''}</span>
-                        ${matchStatusTag}
-                    </div>
-                    ${renderSlotRow(m.slotA, m.feederA, 'A', m)}
-                    ${renderSlotRow(m.slotB, m.feederB, 'B', m)}
-                </div>
-            `;
-        }).join('');
-
-        return `
-            <div class="bracket-round-col">
-                <div class="bracket-round-header">
-                    <span class="bracket-round-title">${escapeHtml(rObj.stageLabel)}</span>
-                    <span class="bracket-round-sub">${escapeHtml(roundSubText)}</span>
-                </div>
-                <div class="bracket-round-matches">
-                    ${matchesHtml}
-                </div>
-            </div>
-        `;
-    }).join('');
-
-    // Kolumna Triumfatora na końcu drzewka
-    const champ = tree.champion || (bracketDisplayMode === 'projected' ? tree.projectedChampion : null);
-    const isRealChamp = Boolean(tree.champion);
-    const championColHtml = `
-        <div class="bracket-round-col" style="width: 230px;">
-            <div class="bracket-round-header" style="border-top-color: ${isRealChamp ? '#2ecc71' : 'rgba(125, 211, 252, 0.55)'};">
-                <span class="bracket-round-title">${isRealChamp ? '🏆 Zwycięzca' : '👑 Faworyt (pred.)'}</span>
-                <span class="bracket-round-sub">Top 1</span>
-            </div>
-            <div class="bracket-round-matches">
-                <div class="bracket-champion-card ${isRealChamp ? '' : 'predicted'}" ${champ ? `style="cursor:pointer;" onclick="selectPlayerForTie('${escapeJsAttr(champ.id)}')"` : ''}>
-                    <div style="font-size: 28px; margin-bottom: 6px;${isRealChamp ? '' : ' opacity:0.7;'}">🏆</div>
-                    <div style="font-size: 11px; color: ${isRealChamp ? '#fde68a' : '#7dd3fc'}; text-transform: uppercase; font-weight: 800; letter-spacing: 0.5px;">
-                        ${isRealChamp
-                            ? 'Mistrz Turnieju'
-                            : `<span class="bracket-pred-badge" title="Spekulacja wg seedu — nie oficjalny wynik">pred.</span> Projektowany triumfator`}
-                    </div>
-                    ${champ ? `
-                        <div style="font-size: 15px; font-weight: ${isRealChamp ? '800' : '600'}; color: ${isRealChamp ? '#fff' : '#cbd5e1'}; margin-top: 6px;">
-                            <span class="bracket-seed-badge">#${champ.seed}</span> ${escapeHtml(champ.name)}
-                        </div>
-                        <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
-                            Swiss: ${champ.points} pkt • OMW: ${champ.omwp}%
-                        </div>
-                    ` : `
-                        <div style="font-size: 13px; color: #94a3b8; margin-top: 6px; font-style: italic;">
-                            Oczekiwanie na rozstrzygnięcie Finału
-                        </div>
-                    `}
-                </div>
-            </div>
-        </div>
-    `;
-
-    gridEl.innerHTML = `<div class="bracket-tree">${columnsHtml}${championColHtml}</div>`;
+    const stageName = (n) => (n === 1 ? 'Finał' : n === 2 ? 'Półfinały' : n === 4 ? 'Ćwierćfinały' : `Top ${n * 2}`);
+    const champ = tree.champion;
+    gridEl.innerHTML = `${champ ? `<div class="verdict verdict--ok"><b>Wygrywa ${escapeHtml(champ.name)}</b></div>` : ''}
+        <div class="br">${tree.rounds.map((r) => `<div class="br-col"><h5>${stageName(r.matches.length)}</h5><div class="br-ms">${r.matches.map((m) => `<div class="br-m">${side(m.slotA, m, 'A')}${side(m.slotB, m, 'B')}</div>`).join('')}</div></div>`).join('')}</div>`;
 }
 
 // -------------------------------------------------------------
@@ -8698,7 +7283,7 @@ function renderTopCutPredictionPanel(data = latestData) {
     const best = state.players[0];
 
     if (state.status === 'finished') {
-        host.innerHTML = wrap(`<div class="topcut-pred__lead">🏆 Wygrywa ${seedTag(best)} <strong>${nameOf(best.id)}</strong></div>`);
+        host.innerHTML = wrap(`<div class="topcut-pred__lead">Wygrywa ${seedTag(best)} <strong>${nameOf(best.id)}</strong></div>`);
         return;
     }
 
@@ -8713,7 +7298,7 @@ function renderTopCutPredictionPanel(data = latestData) {
         </tr>`;
     }).join('');
     const pairs = state.matches.map((m) => {
-        const side = (p, chance) => `${seedTag(p)} ${nameOf(p.id)} <strong>${m.winnerId != null ? (String(m.winnerId) === String(p.id) ? '✅' : '❌') : pct(chance)}</strong>`;
+        const side = (p, chance) => `${seedTag(p)} ${nameOf(p.id)} <strong>${m.winnerId != null ? (String(m.winnerId) === String(p.id) ? 'wygrana' : 'porażka') : pct(chance)}</strong>`;
         return `<li>${side(m.a, m.chanceA)} <span class="topcut-pred__vs">vs</span> ${side(m.b, 1 - m.chanceA)}</li>`;
     }).join('');
 
@@ -8829,10 +7414,14 @@ if (typeof module !== 'undefined' && module.exports) {
         getPlayerHistoricalMatches,
 
         calculateCutLineBreakdown,
-        calculateSoftCutIdInflation,
-        buildSoftCutIdInflationWarnings,
-        formatSoftCutIdInflationWarningsHtml,
-        formatSoftCutIdInflationHtml,
+        getSwissRoundsForTopCut,
+        matchSlotPlayerId,
+        renderPolishAvgPointsTable,
+        selectPlayerForTie,
+        autoCutFor,
+        readLocalCut,
+        useSessionEvent,
+        syncSessionTournament,
         renderPrizeGoalsPanel,
         renderPrizeStatusChipsHtml,
         renderPrizeChipsLegendHtml,
@@ -8920,7 +7509,7 @@ if (typeof module !== 'undefined' && module.exports) {
         stampStandingsEventMarker,
         processStandings,
         renderLiveStandingsTable,
-        getCachedLiveStandings: () => cachedLiveStandings,
+        getCachedLiveStandings,
         getCachedOfficialStandings: () => cachedOfficialStandings,
         getLatestData: () => latestData,
         setLatestDataForTest: (data) => { latestData = data; },
