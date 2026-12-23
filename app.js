@@ -3306,13 +3306,16 @@ function loadDemo2k12() {
         const data = factory();
         const genMs = Math.round(nowPerfMs() - tGen0);
 
+        // Własny turniej demo: cut zapisuje się pod jego ID, a nie pod turniejem z /admin.
+        useSessionEvent(data.eventId || 920012);
         const cutEl = document.getElementById('cutSize');
         if (cutEl) {
             cutEl.value = String(data.cutSize || 64);
-            try { saveCutPrefsFromUi(); } catch (e) {}
+            const cutRuleEl = document.getElementById('cutRule');
+            if (cutRuleEl) cutRuleEl.value = 'hard';
+            saveCutPrefsFromUi();
         }
-        const eventInput = document.getElementById('eventId');
-        if (eventInput) eventInput.value = String(data.eventId || 920012);
+        refreshModeDependentTieUi();
 
         // Demo niesie totalRounds=12 — wyczyść lokalny override bez reprocess starego eventu
         try {
@@ -3634,8 +3637,13 @@ async function initDefaultEventAndAutoTrack() {
         try { localStorage.setItem('lorcana_last_event_id', cleanId); } catch (e) {}
         // Load admin defaults (algo/cut/rounds) without blocking first track.
         fetchSiteConfig().then(() => {
+            const before = readUiCutPrefs();
             if (activeTournament && String(activeTournament.eventId) === cleanId) loadCutPrefsIntoUi();
-            if (latestData) syncRoundsOverrideUi(latestData);
+            if (!latestData) return;
+            syncRoundsOverrideUi(latestData);
+            // Ustawienia przyszły po danych: przelicz tabelę, żeby nie pokazywała starego cutu.
+            const after = readUiCutPrefs();
+            if (before.cutSize !== after.cutSize || before.cutRule !== after.cutRule) processStandings(latestData);
         }).catch(() => {});
         startTracking();
         return;
