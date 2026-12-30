@@ -110,6 +110,17 @@ describe('best offy', () => {
         for (const text of ['🟡🟣 Amber / Amethyst (', '🟢🔴 Emerald / Ruby (', '🔵⚪ Sapphire / Steel (']) assert.ok(html.includes(`>${text}`), text);
     });
 
+    it('lista talii idzie od najpopularniejszej, a na górze są wszystkie talie', () => {
+        const { els } = dom();
+        event({ name: 'DLC London: Main Event 1', mode: 'MAIN1' });
+        const pair = (i) => (i % 6 < 1 ? ['amber', 'amethyst'] : i % 6 < 3 ? ['emerald', 'ruby'] : ['sapphire', 'steel']);
+        const standings = r15.standings.standings.map((x, i) => ({ ...x, inks: pair(i).map((key) => ({ key, name: key })) }));
+        LiveCut.renderBestOffs({ ...r15, eventName: 'DLC London: Main Event 1', standings: { standings } });
+        const options = [...els.get('bestOffsRoot').innerHTML.matchAll(/<option[^>]*>([^<]*)</g)].map((m) => m[1]);
+        assert.match(options[0], /^Wszystkie talie/);
+        assert.deepEqual(options.slice(1).map((t) => t.replace(/^\S+ | \(.*/g, '')), ['sapphire / steel', 'emerald / ruby', 'amber / amethyst']);
+    });
+
     it('tylko na DLC, na Set Champie tabelki nie ma, nawet gdy są kolory', () => {
         const inks = [{ key: 'amber', name: 'Amber' }, { key: 'steel', name: 'Steel' }];
         const shown = (eventName, mode) => {
@@ -128,7 +139,7 @@ describe('strony', () => {
     it('strona główna i /tests mają te same skrypty i panele', () => {
         for (const html of [read('index.html'), read('tests/index.html')]) {
             for (const id of ['frontSoftEucHost', 'cutNow', 'tieVerdict', 'polesList', 'tournamentSwitcher', 'prizeGoalsPanel', 'bestOffsRoot']) assert.match(html, new RegExp(`id="${id}"`));
-            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261230b`), f);
+            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261230c`), f);
         }
         assert.match(read('tests/index.html'), /id="testsControlsStrip"/);
         assert.match(read('tests/index.html'), /loadR15LondonPreTie\(/);

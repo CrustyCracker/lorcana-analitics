@@ -546,8 +546,8 @@
         if (section.hidden) { host.innerHTML = ''; return; }
         if (!b.rows.length) { host.innerHTML = `<p class="hint">${b.started ? 'Nikt z dwukolorową talią nie ma jeszcze miejsca.' : 'Ranking pojawi się po pierwszej rundzie.'}</p>`; return; }
         const picked = b.rows.some((r) => r.k === S.combo);
-        const byName = b.rows.slice().sort((x, y) => deckName(b, x.k).localeCompare(deckName(b, y.k)));
-        host.innerHTML = `<label class="pick-row best-pick"><span>Talia</span><select data-live="combo"><option value="">Wszystkie talie: najlepszy gracz każdej</option>${byName.map((r) => `<option value="${esc(r.k)}"${r.k === S.combo ? ' selected' : ''}>${deckEmoji(b, r.k)} ${esc(deckName(b, r.k))} (${r.n})</option>`).join('')}</select></label>
+        const byCount = b.rows.slice().sort((x, y) => y.n - x.n || deckName(b, x.k).localeCompare(deckName(b, y.k)));
+        host.innerHTML = `<label class="pick-row best-pick"><span>Talia</span><select data-live="combo"><option value="">Wszystkie talie: najlepszy gracz każdej</option>${byCount.map((r) => `<option value="${esc(r.k)}"${r.k === S.combo ? ' selected' : ''}>${deckEmoji(b, r.k)} ${esc(deckName(b, r.k))} (${r.n})</option>`).join('')}</select></label>
             ${picked ? comboHtml(b) : `<p class="hint">Wybierz talię, żeby zobaczyć jej graczy, ich tiebreakery i ilu jeszcze walczy o best offa. Talie jednokolorowe się nie liczą.</p>
             <div class="table-responsive"><table class="mini-table best-table">
             <thead><tr><th>#</th><th>Talia</th><th>Najlepszy gracz</th><th>Miejsce</th><th>Bilans</th><th>Pkt</th><th>Graczy</th></tr></thead>

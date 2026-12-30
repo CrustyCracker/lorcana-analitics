@@ -122,7 +122,7 @@ function getTieSimWorker() {
     if (tieSimWorkerFailed || typeof Worker === 'undefined') return null;
     if (tieSimWorker) return tieSimWorker;
     try {
-        tieSimWorker = new Worker('tie-sim-worker.js?v=20261230b');
+        tieSimWorker = new Worker('tie-sim-worker.js?v=20261230c');
         return tieSimWorker;
     } catch (e) {
         console.warn('Nie udalo sie uruchomic Web Workera TIE — fallback sync.', e);
