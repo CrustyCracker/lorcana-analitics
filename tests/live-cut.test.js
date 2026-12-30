@@ -100,6 +100,16 @@ describe('domyślny cut', () => {
 });
 
 describe('best offy', () => {
+    it('lista talii ma emotki kolorów', () => {
+        const { els } = dom();
+        event({ name: 'DLC London: Main Event 1', mode: 'MAIN1' });
+        const pairs = [['amber', 'amethyst'], ['emerald', 'ruby'], ['sapphire', 'steel']];
+        const standings = r15.standings.standings.map((x, i) => ({ ...x, inks: pairs[i % 3].map((key) => ({ key, name: key[0].toUpperCase() + key.slice(1) })) }));
+        LiveCut.renderBestOffs({ ...r15, eventName: 'DLC London: Main Event 1', standings: { standings } });
+        const html = els.get('bestOffsRoot').innerHTML;
+        for (const text of ['🟡🟣 Amber / Amethyst (', '🟢🔴 Emerald / Ruby (', '🔵⚪ Sapphire / Steel (']) assert.ok(html.includes(`>${text}`), text);
+    });
+
     it('tylko na DLC, na Set Champie tabelki nie ma, nawet gdy są kolory', () => {
         const inks = [{ key: 'amber', name: 'Amber' }, { key: 'steel', name: 'Steel' }];
         const shown = (eventName, mode) => {
@@ -118,7 +128,7 @@ describe('strony', () => {
     it('strona główna i /tests mają te same skrypty i panele', () => {
         for (const html of [read('index.html'), read('tests/index.html')]) {
             for (const id of ['frontSoftEucHost', 'cutNow', 'tieVerdict', 'polesList', 'tournamentSwitcher', 'prizeGoalsPanel', 'bestOffsRoot']) assert.match(html, new RegExp(`id="${id}"`));
-            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261224melee`), f);
+            for (const f of ['forecast.js', 'app.js', 'live-cut.js', 'styles.css']) assert.ok(html.includes(`${f}?v=20261230ikonki`), f);
         }
         assert.match(read('tests/index.html'), /id="testsControlsStrip"/);
         assert.match(read('tests/index.html'), /loadR15LondonPreTie\(/);

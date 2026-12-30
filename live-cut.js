@@ -505,6 +505,9 @@
         const started = Number(data.standingsRound) > 0;
         return { d, inks, players, game, live: result.size > 0, started, known: Boolean(inks), decks, rows: started ? F.bestOffs(inks, players) : [] };
     }
+    // Emotki, bo lista <select> przyjmuje tylko tekst.
+    const INK_EMOJI = { amber: '🟡', amethyst: '🟣', emerald: '🟢', ruby: '🔴', sapphire: '🔵', steel: '⚪' };
+    const deckEmoji = (b, k) => (b.decks.get(k) || []).map((i) => INK_EMOJI[String(i.key || i.name).toLowerCase()] || '').join('');
     const deckName = (b, k) => (b.decks.get(k) || []).map((i) => i.name || i.key).join(' / ');
     const pct1 = (v) => (v == null || v === '' ? '–' : `${comma(100 * v)}%`);
     /** Co gracz robi w tej rundzie: "gra, stół 12, vs X" albo wynik. */
@@ -544,7 +547,7 @@
         if (!b.rows.length) { host.innerHTML = `<p class="hint">${b.started ? 'Nikt z dwukolorową talią nie ma jeszcze miejsca.' : 'Ranking pojawi się po pierwszej rundzie.'}</p>`; return; }
         const picked = b.rows.some((r) => r.k === S.combo);
         const byName = b.rows.slice().sort((x, y) => deckName(b, x.k).localeCompare(deckName(b, y.k)));
-        host.innerHTML = `<label class="pick-row best-pick"><span>Talia</span><select data-live="combo"><option value="">Wszystkie talie: najlepszy gracz każdej</option>${byName.map((r) => `<option value="${esc(r.k)}"${r.k === S.combo ? ' selected' : ''}>${esc(deckName(b, r.k))} (${r.n})</option>`).join('')}</select></label>
+        host.innerHTML = `<label class="pick-row best-pick"><span>Talia</span><select data-live="combo"><option value="">Wszystkie talie: najlepszy gracz każdej</option>${byName.map((r) => `<option value="${esc(r.k)}"${r.k === S.combo ? ' selected' : ''}>${deckEmoji(b, r.k)} ${esc(deckName(b, r.k))} (${r.n})</option>`).join('')}</select></label>
             ${picked ? comboHtml(b) : `<p class="hint">Wybierz talię, żeby zobaczyć jej graczy, ich tiebreakery i ilu jeszcze walczy o best offa. Talie jednokolorowe się nie liczą.</p>
             <div class="table-responsive"><table class="mini-table best-table">
             <thead><tr><th>#</th><th>Talia</th><th>Najlepszy gracz</th><th>Miejsce</th><th>Bilans</th><th>Pkt</th><th>Graczy</th></tr></thead>
