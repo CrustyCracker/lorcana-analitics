@@ -200,6 +200,11 @@ function lorcana_extract_match_page_chunk($data) {
     return [null, 'empty'];
 }
 
+/** Play Hub podał, ile jest meczów, a któraś strona nie doszła. */
+function lorcana_matches_incomplete($data) {
+    return is_array($data) && isset($data['expected'], $data['results']) && count($data['results']) < (int)$data['expected'];
+}
+
 /**
  * Pobiera WSZYSTKIE mecze rundy.
  * Strona 1 sekwencyjnie (żeby poznać count), potem pozostałe strony równolegle.
@@ -307,6 +312,7 @@ function lorcana_fetch_all_paginated_matches($roundId, $token = null, $allowLoca
     $out = is_array($lastPayload) ? $lastPayload : [];
     $out['results'] = $allResults;
     $out['count'] = count($allResults);
+    $out['expected'] = $totalCount;
     $out['next'] = null;
     $out['previous'] = null;
     return $out;
@@ -621,6 +627,7 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
     $standingsData = null;
     $pairingsData = null;
     $roundsMatches = [];
+    $partialRounds = [];
     $roundsMode = $roundsModeOpt ?? 'all';
 
     $standingsUrl = null;
@@ -661,6 +668,9 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
         foreach ($toFetch as $rNum => $safeRoundId) {
             $mData = lorcana_fetch_all_paginated_matches($safeRoundId, $authToken, $allowLocalSslFallback);
             if ($mData) {
+                if (lorcana_matches_incomplete($mData)) {
+                    $partialRounds[] = (int)$rNum;
+                }
                 $rawMatches = $mData['results'] ?? $mData['data'] ?? $mData;
                 $slimMatches = lorcana_slim_matches_list($rawMatches);
                 unset($mData, $rawMatches);
@@ -711,6 +721,7 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
         'eventId' => $eventId,
         'lastEventId' => $eventId,
         'eventName' => $eventName,
+        'startDate' => $eventData['start_datetime'] ?? null,
         'playerCount' => $playerCount,
         'displayStatus' => $displayStatus,
         'isCompleted' => $isCompleted,
@@ -748,6 +759,12 @@ function lorcana_build_event_payload($eventId, $authToken = null, $allowLocalSsl
         'payload' => $payload,
         'historyRounds' => $eligibleRounds,
         'historyThrough' => $standingsRoundNumber,
+        'finishedRounds' => array_map(static function ($r) {
+            return (int)$r['id'];
+        }, array_filter($eligibleRounds, static function ($r) use ($standingsRoundNumber) {
+            return $r['round_number'] <= $standingsRoundNumber;
+        })),
+        'partialRounds' => $partialRounds,
     ];
 }
 
@@ -818,23 +835,47 @@ function lorcana_refresh_event_cache($eventId, $options = []) {
         lorcana_set_last_event_id($eventId);
         lorcana_prune_old_caches();
 
+        // Archiwum to dodatek: błąd zapisu nie może zatrzymać odświeżania.
+        $archiveId = 0;
+        try {
+            require_once __DIR__ . '/archive.php';
+            $archiveId = lorcana_archive_id($eventId, $source);
+            lorcana_archive_payload($payload, $source, $built['finishedRounds'] ?? [], $built['partialRounds'] ?? []);
+        } catch (\Throwable $e) {
+            error_log('lorcana archive: ' . $e->getMessage());
+        }
+
         // Starsze rundy dociągamy dopiero po zapisie świeżych danych i tylko w tle (runda na DLC to ok. 15 s).
         // Trafią do danych przy następnym odświeżeniu.
-        if (empty($options['blocking']) && !empty($built['historyThrough'])) {
+        if (empty($options['blocking']) && $archiveId) {
+            // Runda pobrana do historii rywali trafia też do archiwum, bez drugiego pobierania.
+            $fetched = [];
+            $fetchOne = lorcana_archive_round_fetcher($archiveId, $authToken, $allowLocalSslFallback);
+            $fetchRound = function ($roundId) use (&$fetched, $fetchOne) {
+                if (!array_key_exists((int)$roundId, $fetched)) {
+                    $fetched[(int)$roundId] = $fetchOne((int)$roundId);
+                }
+                return $fetched[(int)$roundId];
+            };
+            $started = microtime(true);
             try {
-                require_once __DIR__ . '/opponent_history.php';
-                lorcana_update_opponent_history(
-                    $eventId,
-                    $built['historyRounds'],
-                    $built['historyThrough'],
-                    [],
-                    function ($roundId) use ($authToken, $allowLocalSslFallback) {
-                        $data = lorcana_fetch_all_paginated_matches((int)$roundId, $authToken, $allowLocalSslFallback);
-                        return $data ? lorcana_slim_matches_list($data['results'] ?? $data) : null;
-                    }
-                );
+                if (!empty($built['historyThrough'])) {
+                    lorcana_update_opponent_history($eventId, $built['historyRounds'], $built['historyThrough'], [], $fetchRound);
+                }
             } catch (\Throwable $e) {
                 error_log('lorcana opponent history: ' . $e->getMessage());
+            }
+            try {
+                // Najpierw to, co już mamy w pamięci, potem reszta, jeśli zostało czasu.
+                lorcana_archive_fill($archiveId, function ($roundId) use (&$fetched) {
+                    return $fetched[(int)$roundId] ?? null;
+                }, 99);
+                $left = LORCANA_HISTORY_TIME_BUDGET - (microtime(true) - $started);
+                if ($left > 0) {
+                    lorcana_archive_fill($archiveId, $fetchRound, LORCANA_HISTORY_ROUNDS_PER_REFRESH, $left);
+                }
+            } catch (\Throwable $e) {
+                error_log('lorcana archive: ' . $e->getMessage());
             }
         }
 

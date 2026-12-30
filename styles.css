@@ -177,9 +177,10 @@ em.mid { color: var(--mid); }
 .suggestions-dropdown { position: absolute; z-index: 20; inset: 100% 0 auto; display: none; max-height: 320px; overflow-y: auto; border: 1px solid var(--gold); background: var(--deep); }
 .suggestion-item { display: flex; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .suggestion-item:hover { background: var(--tile); }
-.who { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 18px 0 8px; }
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 18px 0 8px; }
 .who strong { display: block; font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
 .who small { color: var(--text-mute); font-size: 16px; }
+.who > div { flex: 1; min-width: 200px; }
 .who .btn-secondary { flex: none; }
 
 /* tabele */
@@ -376,7 +377,6 @@ table { border-spacing: 0; }
     .must > b { font-size: 30px; }
     .must--bad > b { font-size: 24px; }
     .meta-cols, .tournament-meta-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-    .who { flex-wrap: wrap; }
     .tabs button, .tie-goal-btn, .btn-secondary { min-height: 40px; }
     .live-virt-viewport { max-height: 70vh; }
     .live-table th, .live-table td { padding-left: 6px; padding-right: 6px; }
@@ -411,3 +411,41 @@ td { overflow-wrap: break-word; }
 /* Turniej z Melee: bez nagród, Polaków i cutu z remisami, bo to rzeczy z Lorcany. */
 .is-melee [data-lorcana], .is-melee #polesSection, .is-melee #polesFilterToggleBtn, .is-melee #livePrizeChipsLegend, .is-melee #prizeGoalsPanel, .is-melee #tournamentMetaSection,
 .is-melee #liveStandingsViewport .live-table tr > :nth-child(5) { display: none !important; }
+
+/* historia */
+a.btn-load, a.btn-secondary, a.tournament-tab { text-decoration: none; }
+a.tournament-tab { display: flex; align-items: center; }
+.history { padding-bottom: 48px; }
+.h-tabs { flex-wrap: wrap; }
+.h-tabs a { padding: 7px 14px; border: 1px solid var(--line); background: var(--row); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; }
+.h-tabs a:hover { border-color: var(--gold); }
+.h-tabs a.active { border-color: var(--cream); background: var(--gold); color: #1e203e; }
+.h-table td { font-variant-numeric: tabular-nums; }
+.h-table .meta-name { white-space: nowrap; }
+.h-player { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; color: #fff; text-decoration: none; }
+.h-player:hover span { text-decoration: underline; }
+.h-player > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.h-matrix td:not(:first-child), .h-matrix th:not(:first-child) { min-width: 62px; text-align: center; }
+.h-matrix th { vertical-align: bottom; }
+.h-matrix td:first-child { position: sticky; left: 0; z-index: 1; }
+.h-matrix small { display: block; color: var(--text-mute); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.h-matrix td small { color: #dfe1f3; }
+.h-matrix .h-mirror { color: var(--text-mute); }
+.h-matrix .h-max { color: var(--cream); font-weight: 700; }
+.h-range { justify-content: flex-start; }
+.h-range select { min-width: 90px; }
+.h-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 20px; }
+.h-checks label { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; color: #fff; font-size: 16px; font-weight: 500; text-transform: none; }
+.h-checks input { flex: none; width: auto; min-height: 0; }
+.h-checks small { color: var(--text-mute); }
+.h-half { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 700px) {
+    .h-half { grid-template-columns: minmax(0, 1fr); }
+    .h-matrix .meta-name { font-size: 0; }
+    .h-table th, .h-table td { padding-inline: 6px; }
+    .h-table td { overflow-wrap: normal; }
+    .h-table .h-player { min-width: 150px; }
+    .h-table td:not(:has(.h-player)):not(:has(a)) { white-space: nowrap; }
+    .pairings-table .h-player { flex-direction: column; align-items: flex-start; gap: 2px; }
+    .site-header a.btn-load, .site-header button.btn-load { padding-inline: 9px; }
+}

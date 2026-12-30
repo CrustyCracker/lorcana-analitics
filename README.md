@@ -250,6 +250,15 @@ sequenceDiagram
 - `live-cut.js`: ekran cutu, „remis czy gra”, lista Polaków i meta. Bierze dane z `app.js`, a liczby z `forecast.js`.
 - `styles.css`: wygląd strony głównej i `/tests`.
 - `index.html`: układ strony.
+- `history.html`, `history.js`: strona „Historia”: minione rundy, tabela po każdej rundzie, meta z wyników i wszystkie mecze gracza.
+- `lib/archive.php`: archiwum turniejów w katalogu `archive/` na serwerze (poza gitem i poza zasięgiem przeglądarki).
+
+### Archiwum turniejów
+- Turniej zapisuje się sam przy każdym odświeżeniu. Zakończone rundy zostają na stałe, bo czyszczenie `cache_*` ich nie rusza.
+- Starsze turnieje dogrywa się w `/admin`, w karcie „Archiwum turniejów”: po numerze, linku z Play Hub albo Melee.
+- Metę widać tylko tam, gdzie Play Hub albo Melee podaje talie. Procent wygranych jest bez remisów i bez meczów dwóch takich samych talii.
+- Tabela po rundzie jest liczona z wyników, a po ostatniej rundzie jest oficjalna.
+- Kopia zapasowa to kopia katalogu `archive/`.
 
 ---
 

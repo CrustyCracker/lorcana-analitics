@@ -122,7 +122,7 @@ function getTieSimWorker() {
     if (tieSimWorkerFailed || typeof Worker === 'undefined') return null;
     if (tieSimWorker) return tieSimWorker;
     try {
-        tieSimWorker = new Worker('tie-sim-worker.js?v=20261230ikonki');
+        tieSimWorker = new Worker('tie-sim-worker.js?v=20261230b');
         return tieSimWorker;
     } catch (e) {
         console.warn('Nie udalo sie uruchomic Web Workera TIE — fallback sync.', e);
@@ -3525,6 +3525,7 @@ function applyLoadedTournamentData(data, opts = {}) {
     const uiGeneration = bumpUiApplyGeneration();
     latestData = data;
     getTieSimCore().setMwFloor(mwFloorOf(data));
+    setHistoryLink('eventHistoryLink', 'turniej', data.eventId);
     if (data.dataSource === 'melee') loadCutPrefsIntoUi(data); // wielkość cutu i liczbę graczy znamy dopiero teraz
     const statsPanel = document.getElementById('statsPanel');
     if (statsPanel) statsPanel.style.display = 'block';
@@ -5363,8 +5364,18 @@ function applyTieSimulationResults(simResults, targetPlayer, myOpponent, myMatch
     renderLiveStandingsTable();
 }
 
+/** Link do strony historii; w archiwum turniej z Melee ma id przesunięte o MELEE_ID_BASE, a gracz przedrostek „m”. */
+function setHistoryLink(elementId, kind, id) {
+    const el = typeof document === 'undefined' ? null : document.getElementById(elementId);
+    if (!el) return;
+    const melee = latestData?.dataSource === 'melee';
+    if (kind === 'gracz') el.href = `history.html#gracz/${melee ? 'm' : ''}${id}`;
+    else el.href = `history.html#turniej/${melee && !isMeleeEventId(id) ? Number(id) + MELEE_ID_BASE : id}`;
+}
+
 function renderSelectedPlayerHeader(player, match, opponent) {
     setElText('selectedPlayerName', formatStandingsPlayerName(player));
+    setHistoryLink('playerHistoryLink', 'gracz', player.player?.id ?? player.id);
     const live = cachedLiveStandings.find((p) => String(p.player?.id ?? p.id) === String(player.player?.id ?? player.id)) || player;
     const table = match?.table_number ?? match?.tableNumber;
     const bits = [

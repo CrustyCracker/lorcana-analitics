@@ -621,6 +621,7 @@ function melee_normalize_match_row(array $row) {
         'match_is_bye' => $isBye,
         'games_won_by_winner' => $parsed['gw'],
         'games_won_by_loser' => $parsed['gl'],
+        'games_drawn' => $parsed['gd'],
         'winning_player' => $winningPlayer,
         'players' => $playerIds,
         'player_match_relationships' => $rels,
@@ -1159,5 +1160,11 @@ function melee_build_event_payload($tournamentId, $options = []) {
     }
 
     $payload = lorcana_slim_event_payload($payload);
-    return ['ok' => true, 'payload' => $payload];
+    $finishedRounds = [];
+    foreach ($pairRounds as $r) {
+        if (!empty($r['completed'])) {
+            $finishedRounds[(int)$r['number']] = (int)$r['id'];
+        }
+    }
+    return ['ok' => true, 'payload' => $payload, 'finishedRounds' => $finishedRounds];
 }

@@ -12,10 +12,10 @@ Options -Indexes
     </IfModule>
 </FilesMatch>
 
-# Blokada bezpośredniego HTTP do bibliotek PHP (używane tylko przez include)
+# Blokada bezpośredniego HTTP do bibliotek PHP i archiwum turniejów (czyta je api.php)
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    RewriteRule ^lib/ - [F,L]
+    RewriteRule ^(lib|archive)/ - [F,L]
 </IfModule>
 
 # Nagłówki bezpieczeństwa HTTP
