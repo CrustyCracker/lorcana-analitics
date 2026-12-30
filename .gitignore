@@ -4,6 +4,7 @@
 
 # Pliki dynamiczne i cache API
 cache/
+archive/
 cache_*.json
 cache_*.json.gz
 cache_*.meta.json

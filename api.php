@@ -117,6 +117,61 @@ if (isset($_GET['action']) && $_GET['action'] === 'cache_status') {
     exit;
 }
 
+// Archiwum: minione turnieje, rundy, meta i historia gracza (tylko odczyt).
+if (isset($_GET['action']) && str_starts_with((string)$_GET['action'], 'archive_')) {
+    require_once __DIR__ . '/lib/archive.php';
+    lorcana_api_archive((string)$_GET['action']);
+    exit;
+}
+
+function lorcana_api_archive($action) {
+    header('Cache-Control: private, no-cache');
+    if ($action === 'archive_events') {
+        $events = array_values(lorcana_archive_read('index.json'));
+        usort($events, static function ($a, $b) {
+            return [$b['date'], $b['id']] <=> [$a['date'], $a['id']];
+        });
+        echo json_encode(['events' => $events], JSON_UNESCAPED_UNICODE);
+        return;
+    }
+    if ($action === 'archive_meta') {
+        echo json_encode(['meta' => (object)lorcana_archive_read('meta.json')], JSON_UNESCAPED_UNICODE);
+        return;
+    }
+    if ($action === 'archive_players') {
+        echo json_encode(['players' => lorcana_archive_search_players((string)($_GET['q'] ?? ''))], JSON_UNESCAPED_UNICODE);
+        return;
+    }
+    if ($action === 'archive_player') {
+        $id = (string)($_GET['id'] ?? '');
+        $player = preg_match('/^m?\d{1,12}$/', $id) ? lorcana_archive_player($id) : null;
+        if (!$player) {
+            http_response_code(404);
+        }
+        echo json_encode($player ?? ['error' => 'Tego gracza nie ma w archiwum.'], JSON_UNESCAPED_UNICODE);
+        return;
+    }
+    $file = lorcana_archive_event_file((int)($_GET['eventId'] ?? 0));
+    if ($action !== 'archive_event' || !is_file($file)) {
+        http_response_code(404);
+        echo json_encode(['error' => 'Tego turnieju nie ma w archiwum.']);
+        return;
+    }
+    $etag = '"a' . dechex((int)filemtime($file)) . '-' . dechex((int)filesize($file)) . '"';
+    header('ETag: ' . $etag);
+    header('Vary: Accept-Encoding');
+    if (trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? '')) === $etag) {
+        http_response_code(304);
+        return;
+    }
+    if (is_file($file . '.gz') && stripos((string)($_SERVER['HTTP_ACCEPT_ENCODING'] ?? ''), 'gzip') !== false) {
+        header('Content-Encoding: gzip');
+        $file .= '.gz';
+    }
+    header('Content-Length: ' . (int)filesize($file));
+    readfile($file);
+}
+
 /**
  * Merge browser-harvested ink pairings into the host durable sidecar.
  * POST JSON: { "inks": { "<playerId>": [{key,name,hex}, ...] } }

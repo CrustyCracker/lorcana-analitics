@@ -20,8 +20,8 @@ function lorcana_history_cache_file($eventId) {
     return LORCANA_CACHE_ROOT . '/cache_' . (int)$eventId . '.history.json';
 }
 
-/** @return array<int,int> płaska lista trójek; mecze muszą być po lorcana_slim_match() */
-function lorcana_pack_round_matches($matches) {
+/** Mecze rundy w kolejności stołów. */
+function lorcana_sorted_matches($matches) {
     if (is_array($matches) && isset($matches['results']) && is_array($matches['results'])) {
         $matches = $matches['results'];
     }
@@ -33,28 +33,35 @@ function lorcana_pack_round_matches($matches) {
         return (int)($a['table_number'] ?? PHP_INT_MAX) <=> (int)($b['table_number'] ?? PHP_INT_MAX);
     });
 
+    return $matches;
+}
+
+/** Mecz po lorcana_slim_match() → [gracz1, gracz2, wynik] albo null, gdy nie ma graczy. */
+function lorcana_match_result(array $m) {
+    $players = array_values($m['players'] ?? []);
+    $a = (int)($players[0] ?? 0);
+    $b = (int)($players[1] ?? 0);
+    if ($a <= 0) {
+        return null;
+    }
+    $winner = (int)($m['winning_player'] ?? 0);
+    if ($b <= 0) {
+        return [$a, 0, !empty($m['match_is_loss']) ? 2 : 1];
+    }
+    if (!empty($m['match_is_intentional_draw']) || !empty($m['match_is_unintentional_draw'])) {
+        return [$a, $b, 3];
+    }
+    return [$a, $b, $winner === $a ? 1 : ($winner === $b ? 2 : 0)];
+}
+
+/** @return array<int,int> płaska lista trójek */
+function lorcana_pack_round_matches($matches) {
     $out = [];
-    foreach ($matches as $m) {
-        $players = array_values($m['players'] ?? []);
-        $a = (int)($players[0] ?? 0);
-        $b = (int)($players[1] ?? 0);
-        if ($a <= 0) {
-            continue;
+    foreach (lorcana_sorted_matches($matches) as $m) {
+        $r = lorcana_match_result($m);
+        if ($r !== null) {
+            array_push($out, $r[0], $r[1], $r[2]);
         }
-        $winner = (int)($m['winning_player'] ?? 0);
-        if ($b <= 0) {
-            $b = 0;
-            $code = !empty($m['match_is_loss']) ? 2 : 1;
-        } elseif (!empty($m['match_is_intentional_draw']) || !empty($m['match_is_unintentional_draw'])) {
-            $code = 3;
-        } elseif ($winner === $a) {
-            $code = 1;
-        } elseif ($winner === $b) {
-            $code = 2;
-        } else {
-            $code = 0;
-        }
-        array_push($out, $a, $b, $code);
     }
     return $out;
 }

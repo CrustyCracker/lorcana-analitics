@@ -15,7 +15,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=20261224melee">
+    <link rel="stylesheet" href="styles.css?v=20261230historia">
 </head>
 <body>
 
@@ -23,6 +23,7 @@
     <div class="wrap">
         <p class="brand">Analityka karciana <span>by Crusty</span></p>
         <nav id="tournamentSwitcher" class="tournament-switcher" role="tablist" aria-label="Wybór turnieju"></nav>
+        <a class="btn-load btn-secondary" href="history.html">Historia</a>
         <button type="button" onclick="startTracking(event)" class="btn-load" title="Pobierz świeże dane z Play Hub albo Melee. Strona i tak odświeża się sama co około 30 sekund.">Odśwież</button>
     </div>
 </header>
@@ -35,6 +36,7 @@
             <li>Runda <b id="activeRoundInfo">–</b></li>
             <li><b id="roundsLeftInfo">–</b></li>
             <li>Remisy <b id="tournamentDrawsInfo">–</b></li>
+            <li><a id="eventHistoryLink" href="history.html">Minione rundy</a></li>
         </ul>
         <div id="status" class="status" data-control="status" aria-live="polite" aria-busy="false"><span class="load-status-text">Ładuję turniej…</span></div>
     </div>
@@ -74,6 +76,7 @@
             <div id="tieResultArea" style="display: none;">
                 <div class="who">
                     <div><strong id="selectedPlayerName">–</strong><small id="selectedPlayerBaseStats"></small></div>
+                    <a class="btn-secondary" id="playerHistoryLink" href="history.html">Historia gracza</a>
                     <button type="button" class="btn-secondary" onclick="openOmwpInspector(currentSelectedPlayerId)">Rywale i OMW%</button>
                 </div>
                 <div id="tieVerdict" aria-live="polite"></div>
@@ -282,11 +285,11 @@
     <button type="button" class="mobile-nav-btn" onclick="scrollToMobileSection('polesSection', this)">Polacy</button>
 </nav>
 
-<script src="tie-sim-core.js?v=20261224melee"></script>
-<script src="prize-ladders.js?v=20261224melee"></script>
+<script src="tie-sim-core.js?v=20261230historia"></script>
+<script src="prize-ladders.js?v=20261230historia"></script>
 <script src="topcut-predict.js?v=20261224fixes"></script>
-<script src="forecast.js?v=20261224melee"></script>
-<script src="app.js?v=20261224melee"></script>
-<script src="live-cut.js?v=20261224melee"></script>
+<script src="forecast.js?v=20261230historia"></script>
+<script src="app.js?v=20261230historia"></script>
+<script src="live-cut.js?v=20261230historia"></script>
 </body>
 </html>

@@ -260,6 +260,27 @@ if (admin_is_logged_in() && isset($_POST['force_refresh'])) {
     }
 }
 
+// Archiwum: krok dogrywania starego turnieju albo lista dużych DLC. Woła to skrypt z karty „Archiwum turniejów”.
+if (admin_is_logged_in() && isset($_POST['archive_action'])) {
+    admin_require_post();
+    admin_require_csrf();
+    session_write_close(); // pobieranie trwa, a sesja blokowałaby inne karty panelu
+    header('Content-Type: application/json; charset=utf-8');
+    require_once __DIR__ . '/lib/playhub_fetch.php';
+    require_once __DIR__ . '/lib/archive.php';
+    $local = lorcana_is_loopback_request();
+    if ($_POST['archive_action'] === 'find') {
+        lorcana_raise_fetch_time_limit();
+        echo json_encode(['ok' => true, 'events' => lorcana_archive_find_dlc($local)], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    $archiveId = lorcana_archive_parse_ref($_POST['ref'] ?? '');
+    echo json_encode($archiveId > 0
+        ? lorcana_archive_import_step($archiveId, lorcana_load_auth_token(), $local)
+        : ['ok' => false, 'error' => 'To nie jest numer ani link turnieju.'], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 $cfg = lorcana_load_site_config();
 $wh = lorcana_normalize_worlds_hub($cfg['worldsHub'] ?? null);
 $cacheStatuses = [];
@@ -617,6 +638,66 @@ if (admin_is_logged_in()) {
                 Publiczne <code>?refresh=1</code> limitowane ~8&nbsp;s / event — przełączanie zakładek NIE wali w PlayHub, bierze osobny cache.
             </p>
         </div>
+
+        <div class="card" id="archiveCard" data-csrf="<?= htmlspecialchars(admin_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+            <h2>Archiwum turniejów</h2>
+            <p class="meta" style="margin-top:0;">
+                Turnieje z listy powyżej zapisują się w <a href="history.html" style="color:var(--gold)">historii</a> same. Tu dograsz starsze.
+                Kolory talii Play Hub podaje od listopada 2026, więc wcześniejsze turnieje mają wyniki bez mety.
+            </p>
+            <label for="archiveRefs">Numery albo linki, po jednym w linii</label>
+            <textarea id="archiveRefs" rows="6" style="width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:#0b1220;color:var(--text);font:inherit;margin-bottom:14px;" placeholder="1254364&#10;https://melee.gg/Tournament/View/530829"></textarea>
+            <div class="slot-actions">
+                <button type="button" id="archiveStart">Dograj do archiwum</button>
+                <button type="button" class="secondary" id="archiveFind">Wpisz duże DLC z Play Hub</button>
+            </div>
+            <p class="meta">Duże DLC to kilka minut. Nie zamykaj karty, a przerwane dogrywanie ruszy dalej od miejsca, w którym stanęło.</p>
+            <div id="archiveLog" class="meta" aria-live="polite"></div>
+        </div>
+        <script>
+        (function () {
+            const card = document.getElementById('archiveCard');
+            const refs = document.getElementById('archiveRefs');
+            const log = document.getElementById('archiveLog');
+            const start = document.getElementById('archiveStart');
+            const find = document.getElementById('archiveFind');
+            const line = () => log.appendChild(document.createElement('p'));
+            const busy = (on) => { start.disabled = find.disabled = on; };
+            async function post(fields) {
+                const body = new FormData();
+                body.set('csrf', card.dataset.csrf);
+                for (const [k, v] of Object.entries(fields)) body.set(k, v);
+                const res = await fetch('admin.php', { method: 'POST', body });
+                try { return await res.json(); } catch (e) { return { ok: false, retry: true, error: 'Serwer przerwał pracę (HTTP ' + res.status + ').' }; }
+            }
+            find.addEventListener('click', async () => {
+                busy(true);
+                const p = line();
+                p.textContent = 'Szukam w Play Hub…';
+                const r = await post({ archive_action: 'find' }).catch((e) => ({ error: e.message }));
+                const events = r.events || [];
+                refs.value = events.map((e) => e.id + '  ' + e.date + ' ' + e.name + ' (' + e.players + ')').join('\n');
+                p.textContent = events.length ? 'Znalezione: ' + events.length + '. Usuń linie, których nie chcesz.' : 'Nic nie znalazłem. ' + (r.error || '');
+                busy(false);
+            });
+            start.addEventListener('click', async () => {
+                busy(true);
+                for (const row of refs.value.split('\n').map((s) => s.trim()).filter(Boolean)) {
+                    const ref = row.split(/\s+/)[0];
+                    const p = line();
+                    p.textContent = ref + ': pobieram…';
+                    for (let fails = 0; ;) {
+                        const r = await post({ archive_action: 'import', ref }).catch((e) => ({ ok: false, retry: true, error: e.message }));
+                        if (r.ok) p.textContent = r.name + ': ' + r.rounds + ' z ' + (r.rounds + r.missing) + ' rund' + (r.done ? ', gotowe' : '…');
+                        if (r.ok && r.done) break;
+                        if (r.ok && !r.stuck) { fails = 0; continue; }
+                        if (++fails >= 3 || (!r.ok && !r.retry)) { p.textContent += ' ' + (r.error || 'Play Hub nie oddaje reszty rund. Spróbuj później.'); break; }
+                    }
+                }
+                busy(false);
+            });
+        })();
+        </script>
 
         <template id="tournamentSlotTemplate">
             <div class="slot" data-slot>

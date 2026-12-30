@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#1e203e">
+    <title>Historia · Analityka karciana by Crusty</title>
+    <meta name="description" content="Minione turnieje runda po rundzie, meta z wyników i pełna historia gracza.">
+    <link rel="icon" href="favicon.ico?v=20261111f1" sizes="any">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css?v=20261230historia">
+</head>
+<body>
+
+<header class="site-header">
+    <div class="wrap">
+        <p class="brand">Analityka karciana <span>by Crusty</span></p>
+        <nav class="tournament-switcher" aria-label="Historia">
+            <a class="tournament-tab" data-nav="turnieje" href="#turnieje">Turnieje</a>
+            <a class="tournament-tab" data-nav="meta" href="#meta">Meta</a>
+            <a class="tournament-tab" data-nav="gracz" href="#gracz">Gracze</a>
+        </nav>
+        <a class="btn-load" href="index.html">Na żywo</a>
+    </div>
+</header>
+
+<div class="wrap">
+    <div class="event-head">
+        <h1 id="historyTitle">Historia</h1>
+        <ul class="pills" id="historyPills"></ul>
+    </div>
+    <main class="history" id="historyRoot"><p class="hint">Wczytuję…</p></main>
+</div>
+
+<footer class="site-footer">Strona fanowska, niezwiązana z Ravensburgerem ani Disneyem. Dane z Play Hub i Melee. Dzięki <strong>Voj4k</strong> za hosting.</footer>
+
+<script src="history.js?v=20261230historia"></script>
+</body>
+</html>
